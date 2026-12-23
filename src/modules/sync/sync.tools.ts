@@ -12,16 +12,20 @@ export class SyncTools {
         description: "Register a device for automatic background telemetry synchronization from ThingsBoard to Neon.",
         inputSchema: z.object({
             deviceId: z.string().describe("The ThingsBoard device ID"),
-            syncIntervalSeconds: z.number().optional().describe("Sync interval in seconds (default: 30)"),
+            syncIntervalSeconds: z.number().optional().describe("Sync interval in seconds (default: 30, minimum: 5)"),
         }),
     })
     async registerDevice(
         input: { deviceId: string; syncIntervalSeconds?: number },
         ctx: ExecutionContext
     ) {
-        ctx.logger.info(`Registering device: ${input.deviceId} with interval ${input.syncIntervalSeconds ?? 30}s`);
+        const interval = input.syncIntervalSeconds ?? 30;
+        if (interval < 5) {
+            return { success: false, error: "syncIntervalSeconds must be at least 5 seconds." };
+        }
+        ctx.logger.info(`Registering device: ${input.deviceId} with interval ${interval}s`);
         try {
-            const entry = await this.registryService.registerDevice(input.deviceId, input.syncIntervalSeconds ?? 30);
+            const entry = await this.registryService.registerDevice(input.deviceId, interval);
             return {
                 success: true,
                 message: `Device '${input.deviceId}' registered successfully.`,
@@ -34,6 +38,26 @@ export class SyncTools {
             };
         } catch (error: any) {
             ctx.logger.error(`Failed to register device: ${error.message}`);
+            return { success: false, error: error.message };
+        }
+    }
+
+    @Tool({
+        name: "list_synced_devices",
+        description: "List all devices registered for background telemetry synchronization and their current status.",
+        inputSchema: z.object({}),
+    })
+    async listSyncedDevices(input: {}, ctx: ExecutionContext) {
+        ctx.logger.info("Listing all registered sync devices");
+        try {
+            const devices = await this.registryService.getRegisteredDevices();
+            return {
+                success: true,
+                count: devices.length,
+                devices,
+            };
+        } catch (error: any) {
+            ctx.logger.error(`Failed to list synced devices: ${error.message}`);
             return { success: false, error: error.message };
         }
     }

@@ -122,24 +122,64 @@ export class VisualizationTools {
     }
 
     @Tool({
+        name: "list_visual_mappings",
+        description: "List all saved 3D visual mappings and available telemetry schemas.",
+        inputSchema: z.object({})
+    })
+    async listVisualMappings(input: {}, ctx: ExecutionContext) {
+        ctx.logger.info("Listing saved visual mappings and telemetry schemas");
+        try {
+            const [mappings, schemas] = await Promise.all([
+                this.mappingService.listMappings(),
+                this.schemaService.listSchemas()
+            ]);
+            return {
+                success: true,
+                mappingCount: mappings.length,
+                mappings: mappings.map(m => ({
+                    deviceType: m.deviceType,
+                    partCount: m.shape?.parts?.length ?? 0,
+                    mappedMetrics: m.mappings?.map(mp => mp.metric) ?? []
+                })),
+                availableSchemas: schemas.map(s => ({
+                    deviceType: s.deviceType,
+                    metrics: s.metrics.map(m => m.name)
+                }))
+            };
+        } catch (e: any) {
+            ctx.logger.error(`Failed to list visual mappings: ${e.message}`);
+            return { success: false, message: e.message };
+        }
+    }
+
+    @Tool({
         name: "get_device_3d_view",
-        description: "Retrieves the 3D scene representation for a specific device, populated with the latest historical telemetry readings.",
+        description: "Retrieves the 3D scene representation for a specific device, populated with the latest historical telemetry readings. If deviceType is omitted, resolves it from ThingsBoard.",
         inputSchema: z.object({
             deviceId: z.string().describe("The ThingsBoard device ID"),
-            deviceType: z.string().describe("The type of IoT device (e.g. 'centrifugal_pump')")
+            deviceType: z.string().optional().describe("Optional device type (auto-resolved from ThingsBoard if omitted)")
         })
     })
     async getDevice3DView(
-        input: { deviceId: string; deviceType: string },
+        input: { deviceId: string; deviceType?: string },
         ctx: ExecutionContext
     ) {
-        ctx.logger.info(`Fetching 3D view for device: ${input.deviceId} of type: ${input.deviceType}`);
+        ctx.logger.info(`Fetching 3D view for device: ${input.deviceId} of type: ${input.deviceType ?? "(auto)"}`);
         try {
-            const mapping = await this.mappingService.getMapping(input.deviceType);
+            let deviceType = input.deviceType;
+            if (!deviceType) {
+                const device = await thingsboardClientService.getDeviceById(input.deviceId);
+                deviceType = device?.type;
+                if (!deviceType) {
+                    throw new Error(`Could not resolve deviceType for device '${input.deviceId}'. Please provide deviceType explicitly.`);
+                }
+            }
+
+            const mapping = await this.mappingService.getMapping(deviceType);
             if (!mapping) {
                 const existingMappings = await this.mappingService.listMappings();
                 const existingTypes = existingMappings.map(m => m.deviceType).join(", ");
-                throw new Error(`Visual mapping for device type '${input.deviceType}' not found. Existing mappings: [${existingTypes || "none"}]`);
+                throw new Error(`Visual mapping for device type '${deviceType}' not found. Existing mappings: [${existingTypes || "none"}]`);
             }
 
             const requiredMetrics = Array.from(new Set(mapping.mappings.map(m => m.metric)));

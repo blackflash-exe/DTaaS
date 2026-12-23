@@ -47,6 +47,15 @@ export class ThingsBoardService {
     }
     // ---------- ASSET METHODS ----------
     async createAsset(assetName, assetType, label) {
+        try {
+            const existing = await this.getAssetByName(assetName);
+            if (existing) {
+                return existing;
+            }
+        }
+        catch {
+            // Ignore errors (e.g. 404 not found) and proceed to create
+        }
         const response = await axios.post(`${this.TB_URL}/api/asset`, {
             name: assetName,
             type: assetType,
@@ -64,6 +73,92 @@ export class ThingsBoardService {
     }
     async getDeviceByName(deviceName) {
         const response = await axios.get(`${this.TB_URL}/api/tenant/devices`, { headers: this.headers, params: { deviceName } });
+        return response.data;
+    }
+    async getDeviceById(deviceId) {
+        const response = await axios.get(`${this.TB_URL}/api/device/${deviceId}`, { headers: this.headers });
+        return response.data;
+    }
+    async listDevices(pageSize = 20, page = 0, textSearch, type) {
+        const params = { pageSize, page };
+        if (textSearch)
+            params.textSearch = textSearch;
+        if (type)
+            params.type = type;
+        const response = await axios.get(`${this.TB_URL}/api/tenant/devices`, { headers: this.headers, params });
+        return response.data;
+    }
+    async getDeviceCredentials(deviceId) {
+        const response = await axios.get(`${this.TB_URL}/api/device/${deviceId}/credentials`, { headers: this.headers });
+        return response.data;
+    }
+    async sendDeviceTelemetry(deviceId, telemetry) {
+        const response = await axios.post(`${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/timeseries/ANY`, telemetry, { headers: this.headers });
+        return response.data || { status: "OK" };
+    }
+    async getDeviceLatestTelemetry(deviceId, keys) {
+        let targetKeys = keys;
+        if (!targetKeys || targetKeys.length === 0) {
+            const keysRes = await axios.get(`${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/keys/timeseries`, { headers: this.headers });
+            targetKeys = keysRes.data ?? [];
+        }
+        if (!targetKeys || targetKeys.length === 0) {
+            return {};
+        }
+        const response = await axios.get(`${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/values/timeseries`, { headers: this.headers, params: { keys: targetKeys.join(",") } });
+        return response.data;
+    }
+    async listAssets(pageSize = 20, page = 0, textSearch, type) {
+        const params = { pageSize, page };
+        if (textSearch)
+            params.textSearch = textSearch;
+        if (type)
+            params.type = type;
+        const response = await axios.get(`${this.TB_URL}/api/tenant/assets`, { headers: this.headers, params });
+        return response.data;
+    }
+    async listCustomers(pageSize = 20, page = 0, textSearch) {
+        const params = { pageSize, page };
+        if (textSearch)
+            params.textSearch = textSearch;
+        const response = await axios.get(`${this.TB_URL}/api/customers`, { headers: this.headers, params });
+        return response.data;
+    }
+    async listDeviceProfiles(pageSize = 20, page = 0, textSearch) {
+        const params = { pageSize, page };
+        if (textSearch)
+            params.textSearch = textSearch;
+        const response = await axios.get(`${this.TB_URL}/api/deviceProfiles`, { headers: this.headers, params });
+        return response.data;
+    }
+    async saveRelation(fromType, fromId, toType, toId, relationType = "Contains", relationTypeGroup = "COMMON") {
+        const response = await axios.post(`${this.TB_URL}/api/relation`, {
+            from: { entityType: fromType, id: fromId },
+            to: { entityType: toType, id: toId },
+            type: relationType,
+            typeGroup: relationTypeGroup
+        }, { headers: this.headers });
+        return response.data || { status: "OK" };
+    }
+    async deleteRelation(fromType, fromId, toType, toId, relationType = "Contains", relationTypeGroup = "COMMON") {
+        const response = await axios.delete(`${this.TB_URL}/api/relation`, {
+            headers: this.headers,
+            params: { fromId, fromType, relationType, relationTypeGroup, toId, toType }
+        });
+        return response.data || { status: "OK" };
+    }
+    async getRelationsFrom(fromType, fromId, relationTypeGroup = "COMMON") {
+        const response = await axios.get(`${this.TB_URL}/api/relations`, {
+            headers: this.headers,
+            params: { fromId, fromType, relationTypeGroup }
+        });
+        return response.data;
+    }
+    async getRelationsTo(toType, toId, relationTypeGroup = "COMMON") {
+        const response = await axios.get(`${this.TB_URL}/api/relations`, {
+            headers: this.headers,
+            params: { toId, toType, relationTypeGroup }
+        });
         return response.data;
     }
     async deleteDevice(deviceId) {

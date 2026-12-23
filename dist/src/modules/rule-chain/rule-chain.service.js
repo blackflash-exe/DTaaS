@@ -1,5 +1,6 @@
 import axios from "axios";
 import * as dotenv from "dotenv";
+import crypto from "crypto";
 dotenv.config();
 // ─── Auth headers ────────────────────────────────────────────────────────────
 import { ThingsBoardConfig } from "../thingsboard/tb-config.js";
@@ -20,7 +21,83 @@ const headers = () => {
         "X-Authorization": ThingsBoardConfig.getAuthHeaderValue()
     };
 };
+// Common aliases AI agents or users may pass for ThingsBoard component classes
+const COMPONENT_ALIASES = {
+    "tbfiltermsgnode": "TbJsFilterNode",
+    "filtermsgnode": "TbJsFilterNode",
+    "jsfilter": "TbJsFilterNode",
+    "jstransform": "TbTransformMsgNode",
+    "tbjstransformnode": "TbTransformMsgNode",
+    "transformmsg": "TbTransformMsgNode",
+    "jsswitch": "TbJsSwitchNode",
+    "savetimeseries": "TbMsgTimeseriesNode",
+    "tbsavetimeseriesnode": "TbMsgTimeseriesNode",
+    "saveattributes": "TbMsgAttributesNode",
+    "tbsaveattributesnode": "TbMsgAttributesNode",
+    "createalarm": "TbCreateAlarmNode",
+    "clearalarm": "TbClearAlarmNode",
+    "msgtypeswitch": "TbMsgTypeSwitchNode",
+    "restapicall": "TbRestApiCallNode",
+    "sendemail": "TbSendEmailNode",
+    "notification": "TbNotificationNode",
+    "delay": "TbMsgDelayNode",
+    "log": "TbLogNode",
+    "generator": "TbMsgGeneratorNode",
+};
+// Standard ThingsBoard relation casing normalization
+const RELATION_CASING_MAP = {
+    "true": "True",
+    "false": "False",
+    "success": "Success",
+    "failure": "Failure",
+    "created": "Created",
+    "updated": "Updated",
+    "cleared": "Cleared",
+    "other": "Other",
+    "post telemetry": "Post telemetry",
+    "post attributes": "Post attributes",
+    "attributes updated": "Attributes Updated",
+    "attributes deleted": "Attributes Deleted",
+    "rpc request from device": "RPC Request from Device",
+    "rpc request to device": "RPC Request to Device",
+    "activity event": "Activity Event",
+    "inactivity event": "Inactivity Event",
+    "connect event": "Connect Event",
+    "disconnect event": "Disconnect Event",
+    "entity created": "Entity Created",
+    "entity updated": "Entity Updated",
+    "entity deleted": "Entity Deleted",
+    "entity assigned": "Entity Assigned",
+    "entity unassigned": "Entity Unassigned",
+    "alarm acknowledged": "Alarm Acknowledged",
+    "alarm cleared": "Alarm Cleared",
+    "alarm assigned": "Alarm Assigned",
+    "alarm unassigned": "Alarm Unassigned",
+};
 export class RuleChainService {
+    // Per-rule-chain async mutex to prevent concurrent read-modify-write races
+    static locks = new Map();
+    static componentCache = null;
+    static COMPONENT_CACHE_TTL_MS = 5 * 60 * 1000;
+    async withRuleChainLock(ruleChainId, fn) {
+        const previous = RuleChainService.locks.get(ruleChainId) ?? Promise.resolve();
+        let release;
+        const current = new Promise((resolve) => {
+            release = resolve;
+        });
+        const chained = previous.then(() => current);
+        RuleChainService.locks.set(ruleChainId, chained);
+        await previous;
+        try {
+            return await fn();
+        }
+        finally {
+            release();
+            if (RuleChainService.locks.get(ruleChainId) === chained) {
+                RuleChainService.locks.delete(ruleChainId);
+            }
+        }
+    }
     // ── Rule Chain CRUD ───────────────────────────────────────────────────────
     async createRuleChain(name, root = false, debugMode = false) {
         try {
@@ -30,7 +107,7 @@ export class RuleChainService {
                 return response.data;
             }
         }
-        catch (e) {
+        catch {
             // Ignore errors (e.g. not found) and proceed to create
         }
         const response = await axios.post(`${TB_URL}/api/ruleChain`, {
@@ -53,6 +130,11 @@ export class RuleChainService {
         const id = await this.resolveRuleChainId(ruleChainIdOrName);
         await axios.delete(`${TB_URL}/api/ruleChain/${id}`, { headers: headers() });
     }
+    async setRootRuleChain(ruleChainIdOrName) {
+        const id = await this.resolveRuleChainId(ruleChainIdOrName);
+        const response = await axios.post(`${TB_URL}/api/ruleChain/${id}/root`, {}, { headers: headers() });
+        return response.data;
+    }
     // ── Metadata Management ───────────────────────────────────────────────────
     async getRuleChainMetadata(ruleChainIdOrName) {
         const id = await this.resolveRuleChainId(ruleChainIdOrName);
@@ -60,23 +142,60 @@ export class RuleChainService {
         return response.data;
     }
     async saveRuleChainMetadata(metadata) {
-        if ((metadata.firstNodeIndex === null || metadata.firstNodeIndex === undefined) && metadata.nodes && metadata.nodes.length > 0) {
-            metadata.firstNodeIndex = 0;
+        const payload = {
+            ...metadata,
+            nodes: Array.isArray(metadata.nodes) ? metadata.nodes : [],
+            connections: Array.isArray(metadata.connections) ? metadata.connections : [],
+            ruleChainConnections: Array.isArray(metadata.ruleChainConnections) ? metadata.ruleChainConnections : null,
+        };
+        if (payload.nodes.length === 0) {
+            payload.firstNodeIndex = null;
         }
-        const response = await axios.post(`${TB_URL}/api/ruleChain/metadata`, metadata, { headers: headers() });
+        else if (payload.firstNodeIndex !== null && payload.firstNodeIndex !== undefined) {
+            if (payload.firstNodeIndex < 0 || payload.firstNodeIndex >= payload.nodes.length) {
+                throw new Error(`firstNodeIndex (${payload.firstNodeIndex}) is out of bounds for ${payload.nodes.length} nodes.`);
+            }
+        }
+        const response = await axios.post(`${TB_URL}/api/ruleChain/metadata`, payload, { headers: headers() });
         return response.data;
     }
+    async fetchAllComponents() {
+        const currentUrl = ThingsBoardConfig.getUrl();
+        const now = Date.now();
+        if (RuleChainService.componentCache &&
+            RuleChainService.componentCache.url === currentUrl &&
+            now - RuleChainService.componentCache.fetchedAt < RuleChainService.COMPONENT_CACHE_TTL_MS) {
+            return RuleChainService.componentCache.data;
+        }
+        const response = await axios.get(`${TB_URL}/api/components?componentTypes=ENRICHMENT,FILTER,TRANSFORMATION,ACTION,EXTERNAL,FLOW`, { headers: headers() });
+        const data = Array.isArray(response.data) ? response.data : [];
+        RuleChainService.componentCache = { url: currentUrl, fetchedAt: now, data };
+        return data;
+    }
+    extractConfigFields(component) {
+        const nodeDef = component.configurationDescriptor?.nodeDefinition ?? {};
+        const defaults = nodeDef.defaultConfiguration ?? {};
+        const fields = {};
+        for (const [key, val] of Object.entries(defaults)) {
+            const valType = Array.isArray(val) ? "array" : val === null ? "any" : typeof val;
+            fields[key] = { type: valType, defaultValue: val };
+        }
+        return fields;
+    }
     async getRuleNodeCatalog(category) {
-        const response = await axios.get(`${TB_URL}/api/components?componentTypes=ENRICHMENT,FILTER,TRANSFORMATION,ACTION,EXTERNAL`, { headers: headers() });
-        const list = response.data;
+        const list = await this.fetchAllComponents();
         const grouped = {};
         for (const c of list) {
             const type = c.type;
             if (!grouped[type])
                 grouped[type] = [];
+            const nodeDef = c.configurationDescriptor?.nodeDefinition ?? {};
             grouped[type].push({
                 name: c.name,
-                clazz: c.clazz
+                clazz: c.clazz,
+                description: nodeDef.description,
+                relationTypes: nodeDef.relationTypes ?? [],
+                customRelations: Boolean(nodeDef.customRelations),
             });
         }
         if (category) {
@@ -91,74 +210,200 @@ export class RuleChainService {
             catalog: grouped
         };
     }
-    async searchComponents(query, type) {
-        const response = await axios.get(`${TB_URL}/api/components?componentTypes=ENRICHMENT,FILTER,TRANSFORMATION,ACTION,EXTERNAL`, { headers: headers() });
-        const list = response.data;
-        const keywords = query.toLowerCase().split(/\s+/);
+    async getAllComponentsDetailed() {
+        const list = await this.fetchAllComponents();
+        return list.map(c => {
+            const nodeDef = c.configurationDescriptor?.nodeDefinition ?? {};
+            return {
+                name: c.name,
+                clazz: c.clazz,
+                type: c.type,
+                description: nodeDef.description,
+                details: nodeDef.details,
+                inEnabled: nodeDef.inEnabled ?? true,
+                outEnabled: nodeDef.outEnabled ?? true,
+                relationTypes: nodeDef.relationTypes ?? [],
+                customRelations: Boolean(nodeDef.customRelations),
+                defaultConfiguration: nodeDef.defaultConfiguration ?? {},
+                configFields: this.extractConfigFields(c),
+                configurationVersion: c.configurationVersion ?? 0,
+            };
+        });
+    }
+    async getRuleNodeDetails(componentClassOrName, componentType) {
+        const results = await this.searchComponents(componentClassOrName, componentType, true);
+        if (results.length === 0) {
+            throw new Error(`Rule node component matching "${componentClassOrName}"${componentType ? ` in category ${componentType}` : ""} not found.`);
+        }
+        return results[0];
+    }
+    async searchComponents(query, type, includeDescriptor = true) {
+        const list = await this.fetchAllComponents();
+        const trimmedQuery = query.trim();
+        const aliasTarget = COMPONENT_ALIASES[trimmedQuery.toLowerCase()];
+        const effectiveQuery = aliasTarget ?? trimmedQuery;
+        const keywords = effectiveQuery.toLowerCase().split(/\s+/).filter(Boolean);
         let matched = list.filter(c => {
             const name = (c.name || "").toLowerCase();
             const clazz = (c.clazz || "").toLowerCase();
             const cType = (c.type || "").toLowerCase();
-            return keywords.every(kw => name.includes(kw) || clazz.includes(kw) || cType.includes(kw));
+            const desc = (c.configurationDescriptor?.nodeDefinition?.description || "").toLowerCase();
+            const details = (c.configurationDescriptor?.nodeDefinition?.details || "").toLowerCase();
+            return keywords.every(kw => name.includes(kw) || clazz.includes(kw) || cType.includes(kw) || desc.includes(kw) || details.includes(kw));
         });
         if (type) {
             const targetType = type.toUpperCase();
             matched = matched.filter(c => c.type === targetType);
         }
+        const qLower = effectiveQuery.toLowerCase();
         return matched.sort((a, b) => {
             const aName = (a.name || "").toLowerCase();
             const bName = (b.name || "").toLowerCase();
             const aClazz = (a.clazz || "").toLowerCase();
             const bClazz = (b.clazz || "").toLowerCase();
-            const firstKw = keywords[0];
-            if (aClazz === query.toLowerCase())
+            const aSimpleClazz = aClazz.split(".").pop() ?? aClazz;
+            const bSimpleClazz = bClazz.split(".").pop() ?? bClazz;
+            const firstKw = keywords[0] ?? "";
+            if (aClazz === qLower && bClazz !== qLower)
                 return -1;
-            if (bClazz === query.toLowerCase())
+            if (bClazz === qLower && aClazz !== qLower)
                 return 1;
-            if (aName === query.toLowerCase())
+            if (aSimpleClazz === qLower && bSimpleClazz !== qLower)
                 return -1;
-            if (bName === query.toLowerCase())
+            if (bSimpleClazz === qLower && aSimpleClazz !== qLower)
+                return 1;
+            if (aName === qLower && bName !== qLower)
+                return -1;
+            if (bName === qLower && aName !== qLower)
+                return 1;
+            const aNameAll = keywords.every(kw => aName.includes(kw));
+            const bNameAll = keywords.every(kw => bName.includes(kw));
+            if (aNameAll && !bNameAll)
+                return -1;
+            if (!aNameAll && bNameAll)
+                return 1;
+            const aClazzAll = keywords.every(kw => aClazz.includes(kw));
+            const bClazzAll = keywords.every(kw => bClazz.includes(kw));
+            if (aClazzAll && !bClazzAll)
+                return -1;
+            if (!aClazzAll && bClazzAll)
                 return 1;
             if (aName.startsWith(firstKw) && !bName.startsWith(firstKw))
                 return -1;
             if (!aName.startsWith(firstKw) && bName.startsWith(firstKw))
                 return 1;
-            return 0;
-        }).map(c => ({
-            name: c.name,
-            clazz: c.clazz,
-            type: c.type,
-            configurationVersion: c.configurationVersion,
-            configurationDescriptor: c.configurationDescriptor
-        }));
+            return aName.localeCompare(bName);
+        }).map(c => {
+            const nodeDef = c.configurationDescriptor?.nodeDefinition ?? {};
+            const base = {
+                name: c.name,
+                clazz: c.clazz,
+                type: c.type,
+                description: nodeDef.description,
+                details: nodeDef.details,
+                inEnabled: nodeDef.inEnabled ?? true,
+                outEnabled: nodeDef.outEnabled ?? true,
+                relationTypes: nodeDef.relationTypes ?? [],
+                customRelations: Boolean(nodeDef.customRelations),
+                defaultConfiguration: nodeDef.defaultConfiguration ?? {},
+                configFields: this.extractConfigFields(c),
+                configurationVersion: c.configurationVersion,
+            };
+            if (includeDescriptor) {
+                base.configurationDescriptor = c.configurationDescriptor;
+            }
+            return base;
+        });
     }
-    async addNodeToRuleChain(ruleChainIdOrName, nodeName, componentClassOrName, configuration, componentType) {
-        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
-        // 1. Resolve component class
-        const components = await this.searchComponents(componentClassOrName, componentType);
-        if (components.length === 0) {
-            throw new Error(`Component class or name matching "${componentClassOrName}"${componentType ? ` of type ${componentType}` : ""} not found.`);
+    async getComponentInfoByClazz(clazz) {
+        try {
+            const list = await this.fetchAllComponents();
+            const comp = list.find(c => c.clazz === clazz);
+            if (!comp)
+                return null;
+            const nodeDef = comp.configurationDescriptor?.nodeDefinition ?? {};
+            return {
+                relationTypes: Array.isArray(nodeDef.relationTypes) ? nodeDef.relationTypes : [],
+                customRelations: Boolean(nodeDef.customRelations),
+            };
         }
-        const component = components[0]; // pick first matching component
-        // 2. Fetch current metadata
-        const metadata = await this.getRuleChainMetadata(ruleChainId);
-        if (!metadata.nodes)
-            metadata.nodes = [];
-        // 3. Prevent duplicate node names in the same rule chain
-        const duplicate = metadata.nodes.find((n) => n.name.toLowerCase() === nodeName.toLowerCase());
-        if (duplicate) {
-            throw new Error(`Node with name "${nodeName}" already exists in this rule chain.`);
+        catch {
+            return null;
         }
-        // 4. Position node cleanly (step to the right)
-        const lastNode = metadata.nodes[metadata.nodes.length - 1];
-        const layoutX = lastNode ? (lastNode.additionalInfo?.layoutX ?? 100) + 180 : 150;
-        const layoutY = lastNode ? (lastNode.additionalInfo?.layoutY ?? 150) : 150;
-        // 5. Append new rule node (without client-generated id so ThingsBoard creates it)
-        const defaultNodeConfig = component.configurationDescriptor?.nodeDefinition?.defaultConfiguration ?? {};
+    }
+    normalizeRelationType(relation) {
+        const trimmed = relation.trim();
+        return RELATION_CASING_MAP[trimmed.toLowerCase()] ?? trimmed;
+    }
+    isInputIdentifier(identifier) {
+        const lower = identifier.trim().toLowerCase();
+        return lower === "input" || lower === "rule chain input" || lower === "__input__";
+    }
+    resolveNodeIndex(nodes, identifier, roleLabel) {
+        const trimmed = identifier.trim();
+        const lower = trimmed.toLowerCase();
+        // 1. Exact UUID match
+        const byId = nodes.findIndex((n) => n.id?.id && n.id.id.toLowerCase() === lower);
+        if (byId !== -1)
+            return byId;
+        // 2. Exact name match (case-insensitive)
+        const exactMatches = [];
+        nodes.forEach((n, idx) => {
+            if ((n.name ?? "").trim().toLowerCase() === lower) {
+                exactMatches.push(idx);
+            }
+        });
+        if (exactMatches.length === 1)
+            return exactMatches[0];
+        if (exactMatches.length > 1) {
+            const desc = exactMatches.map(i => `[index ${i}: "${nodes[i].name}" (${nodes[i].id?.id ?? "no-id"})]`).join(", ");
+            throw new Error(`Ambiguous ${roleLabel} node name "${identifier}". Multiple nodes match: ${desc}. Specify the node UUID or index instead.`);
+        }
+        // 3. Numeric index match (e.g. "0", "1")
+        if (/^\d+$/.test(trimmed)) {
+            const idx = parseInt(trimmed, 10);
+            if (idx >= 0 && idx < nodes.length) {
+                return idx;
+            }
+        }
+        // 4. Unique partial/fuzzy name match
+        const fuzzyMatches = [];
+        nodes.forEach((n, idx) => {
+            if ((n.name ?? "").toLowerCase().includes(lower)) {
+                fuzzyMatches.push(idx);
+            }
+        });
+        if (fuzzyMatches.length === 1)
+            return fuzzyMatches[0];
+        if (fuzzyMatches.length > 1) {
+            const desc = fuzzyMatches.map(i => `[index ${i}: "${nodes[i].name}"]`).join(", ");
+            throw new Error(`Ambiguous ${roleLabel} node "${identifier}". Matches: ${desc}.`);
+        }
+        const available = nodes.map((n, i) => `"${n.name}" (index ${i})`).join(", ");
+        throw new Error(`${roleLabel} node "${identifier}" not found in rule chain. Available nodes: [${available || "none"}].`);
+    }
+    async prepareNodeConfiguration(component, configuration) {
+        const defaultNodeConfig = component.defaultConfiguration ?? component.configurationDescriptor?.nodeDefinition?.defaultConfiguration ?? {};
         const mergedConfig = {
             ...defaultNodeConfig,
             ...(configuration ?? {})
         };
+        // Ensure scriptLang matches the script field provided by caller
+        if (configuration) {
+            if (configuration.script !== undefined && configuration.jsScript === undefined && configuration.tbelScript === undefined) {
+                mergedConfig.jsScript = configuration.script;
+                delete mergedConfig.script;
+                if (configuration.scriptLang === undefined) {
+                    mergedConfig.scriptLang = "JS";
+                }
+            }
+            if (configuration.jsScript !== undefined && configuration.scriptLang === undefined) {
+                mergedConfig.scriptLang = "JS";
+            }
+            else if (configuration.tbelScript !== undefined && configuration.scriptLang === undefined) {
+                mergedConfig.scriptLang = "TBEL";
+            }
+        }
         // Auto-heal notification node configurations if targets/templateId are missing or null
         if (component.clazz === "org.thingsboard.rule.engine.notification.TbNotificationNode") {
             if (!mergedConfig.targets || (Array.isArray(mergedConfig.targets) && mergedConfig.targets.length === 0) || mergedConfig.targets === null) {
@@ -193,7 +438,7 @@ export class RuleChainService {
                     delete mergedConfig[key];
                 }
             }
-            // Format 3: targets MUST be UUID strings, templateId MUST be a NOTIFICATION_TEMPLATE EntityId object
+            // targets MUST be UUID strings, templateId MUST be a NOTIFICATION_TEMPLATE EntityId object
             if (Array.isArray(mergedConfig.targets)) {
                 mergedConfig.targets = mergedConfig.targets.map((t) => typeof t === "object" ? (t.id ?? t) : t);
             }
@@ -204,61 +449,137 @@ export class RuleChainService {
                 };
             }
         }
-        const newNode = {
-            ruleChainId: {
-                entityType: "RULE_CHAIN",
-                id: ruleChainId
-            },
-            type: component.clazz,
-            name: nodeName,
-            debugMode: false,
-            debugSettings: null,
-            singletonMode: false,
-            queueName: null,
-            configurationVersion: component.configurationVersion ?? 1,
-            configuration: mergedConfig,
-            externalId: null,
-            additionalInfo: {
-                description: "",
-                layoutX,
-                layoutY
-            }
-        };
-        metadata.nodes.push(newNode);
-        // 6. Save updated metadata
-        const savedMetadata = await this.saveRuleChainMetadata(metadata);
-        const savedNode = (savedMetadata.nodes ?? []).find((n) => n.name.toLowerCase() === nodeName.toLowerCase());
-        if (!savedNode) {
-            throw new Error(`Failed to retrieve node "${nodeName}" after saving rule chain metadata.`);
+        return mergedConfig;
+    }
+    computeNodePosition(nodes, connections, connectFromIndex, explicitX, explicitY) {
+        if (explicitX !== undefined && explicitY !== undefined) {
+            return { layoutX: explicitX, layoutY: explicitY };
         }
+        if (connectFromIndex !== undefined && nodes[connectFromIndex]) {
+            const parent = nodes[connectFromIndex];
+            const parentX = parent.additionalInfo?.layoutX ?? 150;
+            const parentY = parent.additionalInfo?.layoutY ?? 150;
+            const siblingCount = connections.filter((c) => c.fromIndex === connectFromIndex).length;
+            return {
+                layoutX: explicitX ?? parentX + 280,
+                layoutY: explicitY ?? parentY + siblingCount * 120,
+            };
+        }
+        if (nodes.length === 0) {
+            return { layoutX: explicitX ?? 200, layoutY: explicitY ?? 150 };
+        }
+        const maxX = Math.max(...nodes.map((n) => n.additionalInfo?.layoutX ?? 150));
         return {
-            ruleChainId,
-            nodeId: savedNode.id?.id,
-            nodeName: savedNode.name,
-            componentClass: savedNode.type,
-            metadata: savedMetadata
+            layoutX: explicitX ?? maxX + 260,
+            layoutY: explicitY ?? 150,
         };
     }
-    async connectNodesInRuleChain(ruleChainIdOrName, fromNodeName, toNodeName, relationType = "Success") {
-        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
-        // 1. Fetch current metadata
-        const metadata = await this.getRuleChainMetadata(ruleChainId);
+    async applyConnection(metadata, ruleChainId, fromNodeName, toNodeName, relationInput) {
         if (!metadata.nodes)
             metadata.nodes = [];
         if (!metadata.connections)
             metadata.connections = [];
-        // 2. Find indices of fromNode and toNode (matching by name or UUID)
-        const fromIndex = metadata.nodes.findIndex((n) => n.name.toLowerCase() === fromNodeName.toLowerCase() ||
-            (n.id?.id && n.id.id.toLowerCase() === fromNodeName.toLowerCase()));
-        const toIndex = metadata.nodes.findIndex((n) => n.name.toLowerCase() === toNodeName.toLowerCase() ||
-            (n.id?.id && n.id.id.toLowerCase() === toNodeName.toLowerCase()));
-        if (fromIndex === -1) {
-            throw new Error(`Source node "${fromNodeName}" not found in rule chain.`);
+        // Case 1: Connecting from built-in "Input" -> target node (sets firstNodeIndex)
+        if (this.isInputIdentifier(fromNodeName)) {
+            const toIndex = this.resolveNodeIndex(metadata.nodes, toNodeName, "Destination");
+            metadata.firstNodeIndex = toIndex;
+            return {
+                kind: "input",
+                fromNode: "Input",
+                toNode: metadata.nodes[toIndex].name,
+                relationType: "Input",
+                toIndex,
+            };
         }
-        if (toIndex === -1) {
-            throw new Error(`Destination node "${toNodeName}" not found in rule chain.`);
+        const fromIndex = this.resolveNodeIndex(metadata.nodes, fromNodeName, "Source");
+        const fromNode = metadata.nodes[fromIndex];
+        // Resolve/validate relation against the source node's component descriptor
+        const compInfo = await this.getComponentInfoByClazz(fromNode.type);
+        let relationType = relationInput ? this.normalizeRelationType(relationInput) : undefined;
+        if (!relationType) {
+            if (compInfo && !compInfo.customRelations && compInfo.relationTypes.length > 0) {
+                if (compInfo.relationTypes.includes("Success")) {
+                    relationType = "Success";
+                }
+                else {
+                    const nonFailure = compInfo.relationTypes.filter(r => r !== "Failure");
+                    if (nonFailure.length === 1) {
+                        relationType = nonFailure[0];
+                    }
+                    else {
+                        throw new Error(`Source node "${fromNode.name}" (${fromNode.type}) requires an explicit relation. Valid relations: ${compInfo.relationTypes.join(", ")}.`);
+                    }
+                }
+            }
+            else {
+                relationType = "Success";
+            }
         }
-        // 3. Check for existing duplicate connection
+        else if (compInfo &&
+            !compInfo.customRelations &&
+            compInfo.relationTypes.length > 0 &&
+            !compInfo.relationTypes.includes(relationType)) {
+            throw new Error(`Invalid relation "${relationType}" for source node "${fromNode.name}" (${fromNode.type}). Valid relations: ${compInfo.relationTypes.join(", ")}.`);
+        }
+        // Case 2: Target is a node inside the same rule chain
+        let toIndex = -1;
+        try {
+            toIndex = this.resolveNodeIndex(metadata.nodes, toNodeName, "Destination");
+        }
+        catch (nodeNotFoundErr) {
+            // Case 3: Check if target is another Rule Chain (ruleChainConnections)
+            const rcTargetName = toNodeName.replace(/^rulechain:/i, "").trim();
+            let targetRuleChain = null;
+            try {
+                const rcListRes = await this.listRuleChains(100, 0);
+                const rcList = rcListRes.data ?? [];
+                targetRuleChain = rcList.find((rc) => rc.id?.id?.toLowerCase() === rcTargetName.toLowerCase() ||
+                    (rc.name ?? "").toLowerCase() === rcTargetName.toLowerCase());
+            }
+            catch {
+                // ignore lookup failure
+            }
+            if (!targetRuleChain) {
+                throw nodeNotFoundErr;
+            }
+            const targetId = targetRuleChain.id.id;
+            if (targetId === ruleChainId) {
+                throw new Error(`Cannot connect rule chain "${targetRuleChain.name}" to itself.`);
+            }
+            if (!Array.isArray(metadata.ruleChainConnections)) {
+                metadata.ruleChainConnections = [];
+            }
+            const existsRc = metadata.ruleChainConnections.some((rc) => rc.fromIndex === fromIndex &&
+                rc.targetRuleChainId?.id === targetId &&
+                rc.type === relationType);
+            if (!existsRc) {
+                const fromX = fromNode.additionalInfo?.layoutX ?? 150;
+                const fromY = fromNode.additionalInfo?.layoutY ?? 150;
+                const existingOutCount = metadata.connections.filter((c) => c.fromIndex === fromIndex).length +
+                    metadata.ruleChainConnections.filter((c) => c.fromIndex === fromIndex).length;
+                metadata.ruleChainConnections.push({
+                    fromIndex,
+                    targetRuleChainId: {
+                        entityType: "RULE_CHAIN",
+                        id: targetId
+                    },
+                    additionalInfo: {
+                        layoutX: fromX + 280,
+                        layoutY: fromY + existingOutCount * 120,
+                        ruleChainNodeId: `rule-chain-node-${crypto.randomUUID().slice(0, 8)}`
+                    },
+                    type: relationType
+                });
+            }
+            return {
+                kind: "ruleChain",
+                fromNode: fromNode.name,
+                toNode: targetRuleChain.name,
+                relationType,
+                fromIndex,
+                targetRuleChainId: targetId,
+            };
+        }
         const exists = metadata.connections.some((c) => c.fromIndex === fromIndex && c.toIndex === toIndex && c.type === relationType);
         if (!exists) {
             metadata.connections.push({
@@ -267,15 +588,482 @@ export class RuleChainService {
                 type: relationType
             });
         }
-        // 4. Save metadata
-        const savedMetadata = await this.saveRuleChainMetadata(metadata);
         return {
-            ruleChainId,
-            fromNode: fromNodeName,
-            toNode: toNodeName,
+            kind: "node",
+            fromNode: fromNode.name,
+            toNode: metadata.nodes[toIndex].name,
             relationType,
-            metadata: savedMetadata
+            fromIndex,
+            toIndex,
         };
+    }
+    applyTopologicalLayout(metadata) {
+        const nodes = metadata.nodes ?? [];
+        const connections = metadata.connections ?? [];
+        if (nodes.length === 0)
+            return;
+        const depths = new Map();
+        const queue = [];
+        if (typeof metadata.firstNodeIndex === "number" && metadata.firstNodeIndex >= 0 && metadata.firstNodeIndex < nodes.length) {
+            depths.set(metadata.firstNodeIndex, 0);
+            queue.push(metadata.firstNodeIndex);
+        }
+        else {
+            depths.set(0, 0);
+            queue.push(0);
+        }
+        while (queue.length > 0) {
+            const current = queue.shift();
+            const nextDepth = (depths.get(current) ?? 0) + 1;
+            for (const c of connections) {
+                if (c.fromIndex === current && !depths.has(c.toIndex)) {
+                    depths.set(c.toIndex, nextDepth);
+                    queue.push(c.toIndex);
+                }
+            }
+        }
+        // Assign any unreachable nodes
+        for (let i = 0; i < nodes.length; i++) {
+            if (!depths.has(i)) {
+                depths.set(i, 0);
+            }
+        }
+        const layerSlots = new Map();
+        for (let i = 0; i < nodes.length; i++) {
+            const node = nodes[i];
+            const layer = depths.get(i) ?? 0;
+            const slot = layerSlots.get(layer) ?? 0;
+            layerSlots.set(layer, slot + 1);
+            if (node.additionalInfo?.layoutX === undefined || node.additionalInfo?.layoutY === undefined) {
+                node.additionalInfo = {
+                    ...(node.additionalInfo ?? {}),
+                    layoutX: node.additionalInfo?.layoutX ?? (220 + layer * 300),
+                    layoutY: node.additionalInfo?.layoutY ?? (120 + slot * 140),
+                };
+            }
+        }
+    }
+    async buildRuleChain(input) {
+        if (!input.name?.trim()) {
+            throw new Error("Rule chain name is required.");
+        }
+        if (!Array.isArray(input.nodes) || input.nodes.length === 0) {
+            throw new Error("At least one node is required in 'nodes'.");
+        }
+        // 1. Validate unique node names in blueprint and resolve every component upfront
+        const seenNames = new Set();
+        const resolvedNodes = [];
+        for (const nodeSpec of input.nodes) {
+            const key = nodeSpec.name.trim().toLowerCase();
+            if (!key) {
+                throw new Error("Every node must have a non-empty 'name'.");
+            }
+            if (seenNames.has(key)) {
+                throw new Error(`Duplicate node name "${nodeSpec.name}" in rule chain specification.`);
+            }
+            seenNames.add(key);
+            let matches = await this.searchComponents(nodeSpec.component, nodeSpec.componentType, false);
+            if (matches.length === 0 && nodeSpec.componentType) {
+                const unfiltered = await this.searchComponents(nodeSpec.component, undefined, false);
+                const qLower = nodeSpec.component.trim().toLowerCase();
+                const exactClassMatch = unfiltered.filter(c => c.clazz.toLowerCase() === qLower || (c.clazz.toLowerCase().split(".").pop() ?? "") === qLower);
+                if (exactClassMatch.length > 0) {
+                    matches = exactClassMatch;
+                }
+            }
+            if (matches.length === 0) {
+                throw new Error(`Component "${nodeSpec.component}"${nodeSpec.componentType ? ` (category ${nodeSpec.componentType})` : ""} not found in ThingsBoard components catalog.`);
+            }
+            const component = matches[0];
+            const config = await this.prepareNodeConfiguration(component, nodeSpec.configuration);
+            resolvedNodes.push({ spec: nodeSpec, component, config });
+        }
+        // 2. Create or fetch the target rule chain
+        const ruleChain = await this.createRuleChain(input.name, false, input.debugMode ?? false);
+        const ruleChainId = ruleChain.id?.id;
+        if (!ruleChainId) {
+            throw new Error(`Failed to resolve ruleChainId for "${input.name}".`);
+        }
+        const result = await this.withRuleChainLock(ruleChainId, async () => {
+            const existingMetadata = await this.getRuleChainMetadata(ruleChainId);
+            const replace = input.replaceExisting !== false;
+            const metadata = replace
+                ? {
+                    ruleChainId: { entityType: "RULE_CHAIN", id: ruleChainId },
+                    firstNodeIndex: null,
+                    nodes: [],
+                    connections: [],
+                    ruleChainConnections: null
+                }
+                : {
+                    ...existingMetadata,
+                    nodes: Array.isArray(existingMetadata.nodes) ? [...existingMetadata.nodes] : [],
+                    connections: Array.isArray(existingMetadata.connections) ? [...existingMetadata.connections] : [],
+                    ruleChainConnections: Array.isArray(existingMetadata.ruleChainConnections) ? [...existingMetadata.ruleChainConnections] : null
+                };
+            // 3. Append all resolved nodes
+            for (const item of resolvedNodes) {
+                if (!replace) {
+                    const dup = metadata.nodes.find((n) => (n.name ?? "").toLowerCase() === item.spec.name.toLowerCase());
+                    if (dup) {
+                        throw new Error(`Node "${item.spec.name}" already exists in rule chain "${input.name}". Set replaceExisting: true to rebuild.`);
+                    }
+                }
+                const additionalInfo = { description: "" };
+                if (item.spec.layoutX !== undefined)
+                    additionalInfo.layoutX = item.spec.layoutX;
+                if (item.spec.layoutY !== undefined)
+                    additionalInfo.layoutY = item.spec.layoutY;
+                metadata.nodes.push({
+                    ruleChainId: { entityType: "RULE_CHAIN", id: ruleChainId },
+                    type: item.component.clazz,
+                    name: item.spec.name,
+                    debugMode: item.spec.debugMode ?? false,
+                    debugSettings: null,
+                    singletonMode: false,
+                    queueName: null,
+                    configurationVersion: item.component.configurationVersion ?? 0,
+                    configuration: item.config,
+                    externalId: null,
+                    additionalInfo
+                });
+            }
+            // 4. Wire firstNode if explicitly given
+            const appliedConnections = [];
+            if (input.firstNode) {
+                const conn = await this.applyConnection(metadata, ruleChainId, "Input", input.firstNode);
+                appliedConnections.push(conn);
+            }
+            // 5. Wire all requested connections
+            for (const connSpec of input.connections ?? []) {
+                const conn = await this.applyConnection(metadata, ruleChainId, connSpec.fromNode, connSpec.toNode, connSpec.relation);
+                appliedConnections.push(conn);
+            }
+            // Default firstNodeIndex to 0 if still unset
+            if ((metadata.firstNodeIndex === null || metadata.firstNodeIndex === undefined) && metadata.nodes.length > 0) {
+                metadata.firstNodeIndex = 0;
+            }
+            // 6. Compute clean non-overlapping topological layout for nodes missing coordinates
+            this.applyTopologicalLayout(metadata);
+            // 7. Save atomically
+            const savedMetadata = await this.saveRuleChainMetadata(metadata);
+            return {
+                ruleChainId,
+                ruleChainName: ruleChain.name ?? input.name,
+                firstNodeIndex: savedMetadata.firstNodeIndex,
+                firstNodeName: typeof savedMetadata.firstNodeIndex === "number"
+                    ? savedMetadata.nodes?.[savedMetadata.firstNodeIndex]?.name ?? null
+                    : null,
+                nodes: (savedMetadata.nodes ?? []).map((n, idx) => ({
+                    index: idx,
+                    id: n.id?.id,
+                    name: n.name,
+                    type: n.type,
+                    configuration: n.configuration,
+                    layoutX: n.additionalInfo?.layoutX,
+                    layoutY: n.additionalInfo?.layoutY
+                })),
+                connections: appliedConnections,
+                metadata: savedMetadata
+            };
+        });
+        if (input.setAsRoot) {
+            await this.setRootRuleChain(ruleChainId);
+        }
+        return {
+            ...result,
+            isRoot: Boolean(input.setAsRoot)
+        };
+    }
+    async addNodeToRuleChain(ruleChainIdOrName, nodeName, componentClassOrName, configuration, componentType, options) {
+        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
+        // 1. Resolve component class
+        const components = await this.searchComponents(componentClassOrName, componentType);
+        if (components.length === 0) {
+            throw new Error(`Component class or name matching "${componentClassOrName}"${componentType ? ` of type ${componentType}` : ""} not found.`);
+        }
+        const component = components[0];
+        return this.withRuleChainLock(ruleChainId, async () => {
+            // 2. Fetch current metadata
+            const metadata = await this.getRuleChainMetadata(ruleChainId);
+            if (!metadata.nodes)
+                metadata.nodes = [];
+            if (!metadata.connections)
+                metadata.connections = [];
+            // 3. Prevent duplicate node names in the same rule chain
+            const duplicate = metadata.nodes.find((n) => (n.name ?? "").toLowerCase() === nodeName.toLowerCase());
+            if (duplicate) {
+                throw new Error(`Node with name "${nodeName}" already exists in this rule chain.`);
+            }
+            // 4. Determine connection parent index if connectFrom is provided
+            let connectFromIndex;
+            if (options?.connectFrom && !this.isInputIdentifier(options.connectFrom.fromNode)) {
+                connectFromIndex = this.resolveNodeIndex(metadata.nodes, options.connectFrom.fromNode, "Source");
+            }
+            // 5. Position node cleanly
+            const { layoutX, layoutY } = this.computeNodePosition(metadata.nodes, metadata.connections, connectFromIndex, options?.layoutX, options?.layoutY);
+            // 6. Prepare configuration
+            const mergedConfig = await this.prepareNodeConfiguration(component, configuration);
+            const newNode = {
+                ruleChainId: {
+                    entityType: "RULE_CHAIN",
+                    id: ruleChainId
+                },
+                type: component.clazz,
+                name: nodeName,
+                debugMode: options?.debugMode ?? false,
+                debugSettings: null,
+                singletonMode: false,
+                queueName: null,
+                configurationVersion: component.configurationVersion ?? 1,
+                configuration: mergedConfig,
+                externalId: null,
+                additionalInfo: {
+                    description: "",
+                    layoutX,
+                    layoutY
+                }
+            };
+            metadata.nodes.push(newNode);
+            const newNodeIndex = metadata.nodes.length - 1;
+            // Default firstNodeIndex to 0 only when adding the first node and none is set
+            if ((metadata.firstNodeIndex === null || metadata.firstNodeIndex === undefined) && metadata.nodes.length === 1) {
+                metadata.firstNodeIndex = 0;
+            }
+            // 7. Apply optional connectFrom in the same save
+            let connectionCreated = null;
+            if (options?.connectFrom) {
+                connectionCreated = await this.applyConnection(metadata, ruleChainId, options.connectFrom.fromNode, nodeName, options.connectFrom.relation);
+            }
+            // 8. Save updated metadata
+            const savedMetadata = await this.saveRuleChainMetadata(metadata);
+            const savedNode = (savedMetadata.nodes ?? []).find((n) => (n.name ?? "").toLowerCase() === nodeName.toLowerCase()) ?? savedMetadata.nodes?.[newNodeIndex];
+            if (!savedNode) {
+                throw new Error(`Failed to retrieve node "${nodeName}" after saving rule chain metadata.`);
+            }
+            return {
+                ruleChainId,
+                nodeId: savedNode.id?.id,
+                nodeName: savedNode.name,
+                nodeIndex: newNodeIndex,
+                componentClass: savedNode.type,
+                validRelations: component.relationTypes ?? [],
+                customRelations: Boolean(component.customRelations),
+                connectionCreated,
+                metadata: savedMetadata
+            };
+        });
+    }
+    async connectNodesInRuleChain(ruleChainIdOrName, fromNodeName, toNodeName, relationType) {
+        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
+        return this.withRuleChainLock(ruleChainId, async () => {
+            const metadata = await this.getRuleChainMetadata(ruleChainId);
+            const applied = await this.applyConnection(metadata, ruleChainId, fromNodeName, toNodeName, relationType);
+            const savedMetadata = await this.saveRuleChainMetadata(metadata);
+            return {
+                ruleChainId,
+                ...applied,
+                metadata: savedMetadata
+            };
+        });
+    }
+    async connectNodesBatch(ruleChainIdOrName, connections) {
+        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
+        return this.withRuleChainLock(ruleChainId, async () => {
+            const metadata = await this.getRuleChainMetadata(ruleChainId);
+            const appliedList = [];
+            for (const conn of connections) {
+                const applied = await this.applyConnection(metadata, ruleChainId, conn.fromNode, conn.toNode, conn.relation);
+                appliedList.push(applied);
+            }
+            const savedMetadata = await this.saveRuleChainMetadata(metadata);
+            return {
+                ruleChainId,
+                connectionsApplied: appliedList,
+                metadata: savedMetadata
+            };
+        });
+    }
+    async disconnectNodesInRuleChain(ruleChainIdOrName, fromNodeName, toNodeName, relationType) {
+        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
+        return this.withRuleChainLock(ruleChainId, async () => {
+            const metadata = await this.getRuleChainMetadata(ruleChainId);
+            if (!metadata.nodes)
+                metadata.nodes = [];
+            if (!metadata.connections)
+                metadata.connections = [];
+            if (this.isInputIdentifier(fromNodeName)) {
+                const toIndex = this.resolveNodeIndex(metadata.nodes, toNodeName, "Destination");
+                if (metadata.firstNodeIndex === toIndex) {
+                    metadata.firstNodeIndex = null;
+                    const savedMetadata = await this.saveRuleChainMetadata(metadata);
+                    return { ruleChainId, removedCount: 1, metadata: savedMetadata };
+                }
+                return { ruleChainId, removedCount: 0, metadata };
+            }
+            const fromIndex = this.resolveNodeIndex(metadata.nodes, fromNodeName, "Source");
+            const normalizedRelation = relationType ? this.normalizeRelationType(relationType) : undefined;
+            let removedCount = 0;
+            // Try matching a node inside this rule chain
+            let toIndex = -1;
+            try {
+                toIndex = this.resolveNodeIndex(metadata.nodes, toNodeName, "Destination");
+            }
+            catch {
+                toIndex = -1;
+            }
+            if (toIndex !== -1) {
+                const before = metadata.connections.length;
+                metadata.connections = metadata.connections.filter((c) => {
+                    const match = c.fromIndex === fromIndex && c.toIndex === toIndex &&
+                        (!normalizedRelation || c.type === normalizedRelation);
+                    return !match;
+                });
+                removedCount += before - metadata.connections.length;
+            }
+            // Also check ruleChainConnections if present
+            if (Array.isArray(metadata.ruleChainConnections) && metadata.ruleChainConnections.length > 0) {
+                const rcTargetName = toNodeName.replace(/^rulechain:/i, "").trim().toLowerCase();
+                let targetRcId = null;
+                try {
+                    const rcListRes = await this.listRuleChains(100, 0);
+                    const found = (rcListRes.data ?? []).find((rc) => rc.id?.id?.toLowerCase() === rcTargetName ||
+                        (rc.name ?? "").toLowerCase() === rcTargetName);
+                    if (found)
+                        targetRcId = found.id.id;
+                }
+                catch {
+                    // ignore
+                }
+                if (targetRcId) {
+                    const beforeRc = metadata.ruleChainConnections.length;
+                    metadata.ruleChainConnections = metadata.ruleChainConnections.filter((rc) => {
+                        const match = rc.fromIndex === fromIndex &&
+                            rc.targetRuleChainId?.id === targetRcId &&
+                            (!normalizedRelation || rc.type === normalizedRelation);
+                        return !match;
+                    });
+                    removedCount += beforeRc - metadata.ruleChainConnections.length;
+                }
+            }
+            const savedMetadata = await this.saveRuleChainMetadata(metadata);
+            return {
+                ruleChainId,
+                removedCount,
+                metadata: savedMetadata
+            };
+        });
+    }
+    async setFirstNode(ruleChainIdOrName, nodeIdentifier) {
+        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
+        return this.withRuleChainLock(ruleChainId, async () => {
+            const metadata = await this.getRuleChainMetadata(ruleChainId);
+            if (!metadata.nodes || metadata.nodes.length === 0) {
+                throw new Error("Rule chain has no nodes.");
+            }
+            const nodeIndex = this.resolveNodeIndex(metadata.nodes, nodeIdentifier, "Entry");
+            metadata.firstNodeIndex = nodeIndex;
+            const savedMetadata = await this.saveRuleChainMetadata(metadata);
+            return {
+                ruleChainId,
+                firstNodeIndex: nodeIndex,
+                firstNodeName: metadata.nodes[nodeIndex].name,
+                metadata: savedMetadata
+            };
+        });
+    }
+    async updateRuleNode(ruleChainIdOrName, nodeIdentifier, updates) {
+        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
+        return this.withRuleChainLock(ruleChainId, async () => {
+            const metadata = await this.getRuleChainMetadata(ruleChainId);
+            if (!metadata.nodes)
+                metadata.nodes = [];
+            const idx = this.resolveNodeIndex(metadata.nodes, nodeIdentifier, "Target");
+            const node = metadata.nodes[idx];
+            if (updates.newName !== undefined) {
+                const duplicate = metadata.nodes.find((n, i) => i !== idx && (n.name ?? "").toLowerCase() === updates.newName.toLowerCase());
+                if (duplicate) {
+                    throw new Error(`Another node named "${updates.newName}" already exists in this rule chain.`);
+                }
+                node.name = updates.newName;
+            }
+            if (updates.debugMode !== undefined) {
+                node.debugMode = updates.debugMode;
+            }
+            if (updates.layoutX !== undefined || updates.layoutY !== undefined) {
+                node.additionalInfo = {
+                    ...(node.additionalInfo ?? {}),
+                    ...(updates.layoutX !== undefined ? { layoutX: updates.layoutX } : {}),
+                    ...(updates.layoutY !== undefined ? { layoutY: updates.layoutY } : {}),
+                };
+            }
+            if (updates.configuration !== undefined) {
+                const merged = {
+                    ...(node.configuration ?? {}),
+                    ...updates.configuration,
+                };
+                if (updates.configuration.jsScript !== undefined && updates.configuration.scriptLang === undefined) {
+                    merged.scriptLang = "JS";
+                }
+                else if (updates.configuration.tbelScript !== undefined && updates.configuration.scriptLang === undefined) {
+                    merged.scriptLang = "TBEL";
+                }
+                node.configuration = merged;
+            }
+            const savedMetadata = await this.saveRuleChainMetadata(metadata);
+            const savedNode = savedMetadata.nodes?.[idx];
+            return {
+                ruleChainId,
+                nodeId: savedNode?.id?.id ?? node.id?.id,
+                nodeName: savedNode?.name ?? node.name,
+                metadata: savedMetadata
+            };
+        });
+    }
+    async deleteRuleNode(ruleChainIdOrName, nodeIdentifier) {
+        const ruleChainId = await this.resolveRuleChainId(ruleChainIdOrName);
+        return this.withRuleChainLock(ruleChainId, async () => {
+            const metadata = await this.getRuleChainMetadata(ruleChainId);
+            if (!metadata.nodes)
+                metadata.nodes = [];
+            if (!metadata.connections)
+                metadata.connections = [];
+            const removeIdx = this.resolveNodeIndex(metadata.nodes, nodeIdentifier, "Target");
+            const removedNode = metadata.nodes[removeIdx];
+            // Remove node
+            metadata.nodes.splice(removeIdx, 1);
+            // Re-index firstNodeIndex
+            if (metadata.firstNodeIndex === removeIdx) {
+                metadata.firstNodeIndex = null;
+            }
+            else if (typeof metadata.firstNodeIndex === "number" && metadata.firstNodeIndex > removeIdx) {
+                metadata.firstNodeIndex -= 1;
+            }
+            // Re-index node connections
+            metadata.connections = metadata.connections
+                .filter((c) => c.fromIndex !== removeIdx && c.toIndex !== removeIdx)
+                .map((c) => ({
+                ...c,
+                fromIndex: c.fromIndex > removeIdx ? c.fromIndex - 1 : c.fromIndex,
+                toIndex: c.toIndex > removeIdx ? c.toIndex - 1 : c.toIndex,
+            }));
+            // Re-index ruleChainConnections
+            if (Array.isArray(metadata.ruleChainConnections)) {
+                metadata.ruleChainConnections = metadata.ruleChainConnections
+                    .filter((rc) => rc.fromIndex !== removeIdx)
+                    .map((rc) => ({
+                    ...rc,
+                    fromIndex: rc.fromIndex > removeIdx ? rc.fromIndex - 1 : rc.fromIndex,
+                }));
+            }
+            const savedMetadata = await this.saveRuleChainMetadata(metadata);
+            return {
+                ruleChainId,
+                deletedNodeName: removedNode.name,
+                deletedNodeId: removedNode.id?.id,
+                metadata: savedMetadata
+            };
+        });
     }
     async listNotificationTargets(pageSize = 10, page = 0) {
         const response = await axios.get(`${TB_URL}/api/notification/targets?pageSize=${pageSize}&page=${page}`, { headers: headers() });

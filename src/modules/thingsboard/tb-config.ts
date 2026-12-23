@@ -22,14 +22,26 @@ export class ThingsBoardConfig {
         return {};
     }
 
+    private static normalizeApiKey(rawKey: string): string {
+        return rawKey
+            .trim()
+            .replace(/^Bearer\s+/i, "")
+            .replace(/^ApiKey\s+/i, "")
+            .trim();
+    }
+
     static save(config: TBConfig): void {
         const dir = path.dirname(this.configPath);
         if (!fs.existsSync(dir)) {
             fs.mkdirSync(dir, { recursive: true });
         }
-        // Preserve any existing fields if we do partial updates
+        // Preserve existing fields when partial updates pass undefined values
         const existing = this.get();
-        const merged = { ...existing, ...config };
+        const definedUpdates: TBConfig = {};
+        if (config.tbUrl !== undefined) definedUpdates.tbUrl = config.tbUrl.trim();
+        if (config.tbApiKey !== undefined) definedUpdates.tbApiKey = this.normalizeApiKey(config.tbApiKey);
+        if (config.geminiApiKey !== undefined) definedUpdates.geminiApiKey = config.geminiApiKey.trim();
+        const merged = { ...existing, ...definedUpdates };
         fs.writeFileSync(this.configPath, JSON.stringify(merged, null, 2), "utf8");
     }
 
@@ -44,12 +56,13 @@ export class ThingsBoardConfig {
 
     static getUrl(): string {
         const config = this.get();
-        return config.tbUrl || process.env.TB_URL || "https://thingsboard.cloud";
+        return config.tbUrl || process.env.TB_URL || process.env.TB_BASE_URL || "https://thingsboard.cloud";
     }
 
     static getApiKey(): string {
         const config = this.get();
-        return config.tbApiKey || process.env.TB_API_KEY || "";
+        const raw = config.tbApiKey || process.env.TB_API_KEY || "";
+        return raw ? this.normalizeApiKey(raw) : "";
     }
 
     static getAuthHeaderValue(): string {

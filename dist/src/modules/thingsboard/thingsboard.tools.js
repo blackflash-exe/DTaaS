@@ -14,12 +14,90 @@ import { ThingsBoardConfig } from "./tb-config.js";
 const dashboardService = new DashboardService();
 const service = new ThingsBoardService();
 export class ThingsBoardTools {
-    // --- Device Tool ---
+    // --- Device Tools ---
     async createDevice(input, ctx) {
         ctx.logger.info(`Creating ${input.deviceType}: ${input.deviceName}`);
         try {
             const device = await service.createDevice(input.deviceName, input.deviceType, input.label);
             return { success: true, message: `${input.deviceType} created successfully.`, device };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async listDevices(input, ctx) {
+        ctx.logger.info(`Listing devices (page ${input.page ?? 0})`);
+        try {
+            const res = await service.listDevices(input.pageSize ?? 20, input.page ?? 0, input.textSearch, input.type);
+            const devices = (res.data ?? []).map((d) => ({
+                id: d.id?.id,
+                name: d.name,
+                type: d.type,
+                label: d.label,
+                deviceProfileId: d.deviceProfileId?.id,
+                customerId: d.customerId?.id,
+                createdTime: d.createdTime
+            }));
+            return {
+                success: true,
+                count: devices.length,
+                totalElements: res.totalElements ?? devices.length,
+                devices
+            };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async getDevice(input, ctx) {
+        ctx.logger.info(`Fetching device: ${input.device}`);
+        try {
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.device);
+            const device = isUuid
+                ? await service.getDeviceById(input.device)
+                : await service.getDeviceByName(input.device);
+            if (!device || !device.id?.id) {
+                return { success: false, message: `Device "${input.device}" not found.` };
+            }
+            let credentials = undefined;
+            if (input.includeCredentials) {
+                credentials = await service.getDeviceCredentials(device.id.id);
+            }
+            return { success: true, device, credentials };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async sendDeviceTelemetry(input, ctx) {
+        ctx.logger.info(`Sending telemetry to device: ${input.device}`);
+        try {
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.device);
+            const deviceId = isUuid
+                ? input.device
+                : (await service.getDeviceByName(input.device))?.id?.id;
+            if (!deviceId) {
+                return { success: false, message: `Device "${input.device}" not found.` };
+            }
+            await service.sendDeviceTelemetry(deviceId, input.telemetry);
+            return { success: true, message: `Telemetry sent to device ${deviceId}.`, deviceId, telemetry: input.telemetry };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async getDeviceTelemetry(input, ctx) {
+        ctx.logger.info(`Fetching latest telemetry for device: ${input.device}`);
+        try {
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.device);
+            const deviceId = isUuid
+                ? input.device
+                : (await service.getDeviceByName(input.device))?.id?.id;
+            if (!deviceId) {
+                return { success: false, message: `Device "${input.device}" not found.` };
+            }
+            const telemetry = await service.getDeviceLatestTelemetry(deviceId, input.keys);
+            return { success: true, deviceId, telemetry };
         }
         catch (e) {
             return { success: false, message: e.response?.data ?? e.message };
@@ -139,11 +217,70 @@ export class ThingsBoardTools {
         }
     }
     // --- Device Profile & Alarm Rules Tools ---
+    async listDeviceProfiles(input, ctx) {
+        ctx.logger.info(`Listing device profiles (page ${input.page ?? 0})`);
+        try {
+            const res = await service.listDeviceProfiles(input.pageSize ?? 20, input.page ?? 0, input.textSearch);
+            const profiles = (res.data ?? []).map((p) => ({
+                id: p.id?.id,
+                name: p.name,
+                type: p.type,
+                default: Boolean(p.default),
+                defaultRuleChainId: p.defaultRuleChainId?.id
+            }));
+            return { success: true, count: profiles.length, profiles };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
     async getDeviceProfile(input, ctx) {
         ctx.logger.info(`Fetching Device Profile: ${input.profileId}`);
         try {
-            const profile = await service.getDeviceProfileById(input.profileId);
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.profileId);
+            let profile;
+            if (isUuid) {
+                profile = await service.getDeviceProfileById(input.profileId);
+            }
+            else {
+                const res = await service.getDeviceProfileByName(input.profileId);
+                profile = (res.data ?? []).find((p) => p.name.toLowerCase() === input.profileId.toLowerCase()) ?? res.data?.[0];
+                if (!profile) {
+                    return { success: false, message: `Device profile "${input.profileId}" not found.` };
+                }
+            }
             return { success: true, profile };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async assignRuleChainToDeviceProfile(input, ctx) {
+        ctx.logger.info(`Assigning rule chain ${input.ruleChainId} to device profile ${input.profileId}`);
+        try {
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.profileId);
+            let profile;
+            if (isUuid) {
+                profile = await service.getDeviceProfileById(input.profileId);
+            }
+            else {
+                const res = await service.getDeviceProfileByName(input.profileId);
+                profile = (res.data ?? []).find((p) => p.name.toLowerCase() === input.profileId.toLowerCase()) ?? res.data?.[0];
+            }
+            if (!profile) {
+                return { success: false, message: `Device profile "${input.profileId}" not found.` };
+            }
+            profile.defaultRuleChainId = {
+                entityType: "RULE_CHAIN",
+                id: input.ruleChainId
+            };
+            const updated = await service.saveDeviceProfile(profile);
+            return {
+                success: true,
+                message: `Assigned rule chain ${input.ruleChainId} to device profile "${updated.name}".`,
+                profileId: updated.id?.id,
+                defaultRuleChainId: updated.defaultRuleChainId?.id
+            };
         }
         catch (e) {
             return { success: false, message: e.response?.data ?? e.message };
@@ -152,11 +289,21 @@ export class ThingsBoardTools {
     async addAlarmRuleToProfile(input, ctx) {
         ctx.logger.info(`Creating standalone Alarm Rule '${input.alarmType}' for Profile: ${input.profileId}`);
         try {
+            let resolvedProfileId = input.profileId;
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.profileId);
+            if (!isUuid) {
+                const res = await service.getDeviceProfileByName(input.profileId);
+                const matched = (res.data ?? []).find((p) => p.name.toLowerCase() === input.profileId.toLowerCase()) ?? res.data?.[0];
+                if (!matched?.id?.id) {
+                    return { success: false, message: `Device profile "${input.profileId}" not found.` };
+                }
+                resolvedProfileId = matched.id.id;
+            }
             const newAlarmRule = {
                 name: input.alarmType,
                 alarmType: input.alarmType,
                 entityId: {
-                    id: input.profileId,
+                    id: resolvedProfileId,
                     entityType: "DEVICE_PROFILE"
                 },
                 configuration: {
@@ -185,7 +332,7 @@ export class ThingsBoardTools {
                         }
                     },
                     clearRule: null,
-                    propagate: false,
+                    propagate: input.propagate ?? false,
                     propagateToOwner: false,
                     propagateToTenant: false,
                     propagateRelationTypes: null
@@ -330,13 +477,13 @@ export class ThingsBoardTools {
         try {
             const device = await service.getDeviceByName(input.deviceName);
             if (!device || !device.id || !device.id.id) {
-                return { status: "ERROR", message: `Device with name '${input.deviceName}' not found.` };
+                return { success: false, status: "ERROR", message: `Device with name '${input.deviceName}' not found.` };
             }
             await service.deleteDevice(device.id.id);
-            return { status: "OK", message: `Device '${input.deviceName}' deleted successfully.` };
+            return { success: true, status: "OK", message: `Device '${input.deviceName}' deleted successfully.` };
         }
         catch (e) {
-            return { status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
+            return { success: false, status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
         }
     }
     // --- Customer Tools ---
@@ -355,13 +502,13 @@ export class ThingsBoardTools {
         try {
             const customer = await service.getCustomerByTitle(input.customerTitle);
             if (!customer || !customer.id || !customer.id.id) {
-                return { status: "ERROR", message: `Customer with title '${input.customerTitle}' not found.` };
+                return { success: false, status: "ERROR", message: `Customer with title '${input.customerTitle}' not found.` };
             }
             await service.deleteCustomer(customer.id.id);
-            return { status: "OK", message: `Customer '${input.customerTitle}' deleted successfully.` };
+            return { success: true, status: "OK", message: `Customer '${input.customerTitle}' deleted successfully.` };
         }
         catch (e) {
-            return { status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
+            return { success: false, status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
         }
     }
     // --- Entity Group Tools ---
@@ -384,13 +531,13 @@ export class ThingsBoardTools {
             const groups = await service.getEntityGroupsByType(sanitizedType);
             const group = groups.find((g) => g.name === input.groupName);
             if (!group || !group.id || !group.id.id) {
-                return { status: "ERROR", message: `Entity Group with name '${input.groupName}' of type '${sanitizedType}' not found.` };
+                return { success: false, status: "ERROR", message: `Entity Group with name '${input.groupName}' of type '${sanitizedType}' not found.` };
             }
             await service.deleteEntityGroup(group.id.id);
-            return { status: "OK", message: `Entity Group '${input.groupName}' deleted successfully.` };
+            return { success: true, status: "OK", message: `Entity Group '${input.groupName}' deleted successfully.` };
         }
         catch (e) {
-            return { status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
+            return { success: false, status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
         }
     }
     async addEntitiesToGroup(input, ctx) {
@@ -417,19 +564,24 @@ export class ThingsBoardTools {
                     if (c && c.id?.id)
                         entityIds.push(c.id.id);
                 }
+                else if (sanitizedType === 'ASSET') {
+                    const a = await service.getAssetByName(name);
+                    if (a && a.id?.id)
+                        entityIds.push(a.id.id);
+                }
                 else {
                     throw new Error(`Resolving names for entity type '${sanitizedType}' is currently not supported in this tool.`);
                 }
             }
             if (entityIds.length === 0) {
-                return { status: "ERROR", message: "No valid entity IDs could be resolved from the provided names." };
+                return { success: false, status: "ERROR", message: "No valid entity IDs could be resolved from the provided names." };
             }
             // 3. Execute Add Operation
             await service.addEntitiesToGroup(groupId, entityIds);
-            return { status: "OK", message: `Successfully added ${entityIds.length} entities to group '${input.groupName}'.` };
+            return { success: true, status: "OK", message: `Successfully added ${entityIds.length} entities to group '${input.groupName}'.` };
         }
         catch (e) {
-            return { status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
+            return { success: false, status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
         }
     }
     async removeEntitiesFromGroup(input, ctx) {
@@ -456,16 +608,90 @@ export class ThingsBoardTools {
                     if (c && c.id?.id)
                         entityIds.push(c.id.id);
                 }
+                else if (sanitizedType === 'ASSET') {
+                    const a = await service.getAssetByName(name);
+                    if (a && a.id?.id)
+                        entityIds.push(a.id.id);
+                }
             }
             if (entityIds.length === 0) {
-                return { status: "ERROR", message: "No valid entity IDs could be resolved from the provided names." };
+                return { success: false, status: "ERROR", message: "No valid entity IDs could be resolved from the provided names." };
             }
             // 3. Execute Remove Operation
             await service.removeEntitiesFromGroup(groupId, entityIds);
-            return { status: "OK", message: `Successfully removed ${entityIds.length} entities from group '${input.groupName}'.` };
+            return { success: true, status: "OK", message: `Successfully removed ${entityIds.length} entities from group '${input.groupName}'.` };
         }
         catch (e) {
-            return { status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
+            return { success: false, status: "ERROR", message: e.response?.data?.message ?? e.response?.data ?? e.message };
+        }
+    }
+    async listAssets(input, ctx) {
+        ctx.logger.info(`Listing assets (page ${input.page ?? 0})`);
+        try {
+            const res = await service.listAssets(input.pageSize ?? 20, input.page ?? 0, input.textSearch, input.type);
+            const assets = (res.data ?? []).map((a) => ({
+                id: a.id?.id,
+                name: a.name,
+                type: a.type,
+                label: a.label,
+                createdTime: a.createdTime
+            }));
+            return { success: true, count: assets.length, assets };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async listCustomers(input, ctx) {
+        ctx.logger.info(`Listing customers (page ${input.page ?? 0})`);
+        try {
+            const res = await service.listCustomers(input.pageSize ?? 20, input.page ?? 0, input.textSearch);
+            const customers = (res.data ?? []).map((c) => ({
+                id: c.id?.id,
+                title: c.title,
+                email: c.email,
+                city: c.city,
+                country: c.country
+            }));
+            return { success: true, count: customers.length, customers };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async createEntityRelation(input, ctx) {
+        ctx.logger.info(`Creating relation ${input.fromType}:${input.fromId} -[${input.relationType ?? "Contains"}]-> ${input.toType}:${input.toId}`);
+        try {
+            await service.saveRelation(input.fromType, input.fromId, input.toType, input.toId, input.relationType ?? "Contains");
+            return {
+                success: true,
+                message: `Relation "${input.relationType ?? "Contains"}" created between ${input.fromType} ${input.fromId} and ${input.toType} ${input.toId}.`
+            };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async getEntityRelations(input, ctx) {
+        ctx.logger.info(`Fetching ${input.direction ?? "FROM"} relations for ${input.entityType} ${input.entityId}`);
+        try {
+            const relations = input.direction === "TO"
+                ? await service.getRelationsTo(input.entityType, input.entityId)
+                : await service.getRelationsFrom(input.entityType, input.entityId);
+            return { success: true, count: (relations ?? []).length, relations };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
+        }
+    }
+    async deleteEntityRelation(input, ctx) {
+        ctx.logger.info(`Deleting relation ${input.fromType}:${input.fromId} -[${input.relationType ?? "Contains"}]-> ${input.toType}:${input.toId}`);
+        try {
+            await service.deleteRelation(input.fromType, input.fromId, input.toType, input.toId, input.relationType ?? "Contains");
+            return { success: true, message: "Relation deleted successfully." };
+        }
+        catch (e) {
+            return { success: false, message: e.response?.data ?? e.message };
         }
     }
     async configureCredentials(input, ctx) {
@@ -505,7 +731,7 @@ export class ThingsBoardTools {
 __decorate([
     Tool({
         name: "create_device",
-        description: "Create any device in ThingsBoard Cloud",
+        description: "Create any device in ThingsBoard Cloud (or return an existing device with the same name)",
         inputSchema: z.object({
             deviceName: z.string().describe("Name of the device"),
             deviceType: z.string().describe("Device type (Smart Light, Smart Plug, Smart Meter, CCTV, etc.)"),
@@ -516,6 +742,60 @@ __decorate([
     __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], ThingsBoardTools.prototype, "createDevice", null);
+__decorate([
+    Tool({
+        name: "list_devices",
+        description: "List devices in ThingsBoard with paging and optional search/type filter.",
+        inputSchema: z.object({
+            pageSize: z.number().optional().default(20).describe("Number of devices per page"),
+            page: z.number().optional().default(0).describe("Page index (0-based)"),
+            textSearch: z.string().optional().describe("Optional name search filter"),
+            type: z.string().optional().describe("Optional device type/profile filter")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "listDevices", null);
+__decorate([
+    Tool({
+        name: "get_device",
+        description: "Get a ThingsBoard device by UUID or name, optionally including its credentials/access token.",
+        inputSchema: z.object({
+            device: z.string().describe("Device UUID or exact device name"),
+            includeCredentials: z.boolean().optional().default(false).describe("Include device access token/credentials")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "getDevice", null);
+__decorate([
+    Tool({
+        name: "send_device_telemetry",
+        description: "Push live timeseries telemetry values to a ThingsBoard device (by device UUID or name).",
+        inputSchema: z.object({
+            device: z.string().describe("Device UUID or exact device name"),
+            telemetry: z.record(z.any()).describe("Key-value telemetry map (e.g. { temperature: 25.4, status: 'ok' })")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "sendDeviceTelemetry", null);
+__decorate([
+    Tool({
+        name: "get_device_telemetry",
+        description: "Fetch the latest timeseries telemetry values for a ThingsBoard device (by UUID or name).",
+        inputSchema: z.object({
+            device: z.string().describe("Device UUID or exact device name"),
+            keys: z.array(z.string()).optional().describe("Optional list of telemetry keys (fetches all keys if omitted)")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "getDeviceTelemetry", null);
 __decorate([
     Tool({
         name: "save_alarm",
@@ -643,10 +923,24 @@ __decorate([
 ], ThingsBoardTools.prototype, "getAlarmTypes", null);
 __decorate([
     Tool({
-        name: "get_device_profile",
-        description: "Fetch a Device Profile to view its configuration, including existing Alarm Rules.",
+        name: "list_device_profiles",
+        description: "List ThingsBoard Device Profiles with paging and optional search filter.",
         inputSchema: z.object({
-            profileId: z.string().describe("The UUID of the device profile")
+            pageSize: z.number().optional().default(20).describe("Number of profiles per page"),
+            page: z.number().optional().default(0).describe("Page index (0-based)"),
+            textSearch: z.string().optional().describe("Optional profile name search")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "listDeviceProfiles", null);
+__decorate([
+    Tool({
+        name: "get_device_profile",
+        description: "Fetch a Device Profile by UUID or name to view its configuration, defaultRuleChainId, and Alarm Rules.",
+        inputSchema: z.object({
+            profileId: z.string().describe("The UUID or name of the device profile")
         })
     }),
     __metadata("design:type", Function),
@@ -655,16 +949,30 @@ __decorate([
 ], ThingsBoardTools.prototype, "getDeviceProfile", null);
 __decorate([
     Tool({
-        name: "add_alarm_rule_to_profile",
-        description: "Creates an active Alarm Rule entity for a Device Profile.",
+        name: "assign_rule_chain_to_device_profile",
+        description: "Assign a default Rule Chain to a Device Profile so all devices using that profile route messages through that rule chain.",
         inputSchema: z.object({
-            profileId: z.string().describe("The UUID of the device profile to update"),
+            profileId: z.string().describe("UUID or name of the device profile"),
+            ruleChainId: z.string().describe("UUID of the rule chain to assign")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "assignRuleChainToDeviceProfile", null);
+__decorate([
+    Tool({
+        name: "add_alarm_rule_to_profile",
+        description: "Creates an active Alarm Rule entity for a Device Profile (by UUID or name).",
+        inputSchema: z.object({
+            profileId: z.string().describe("The UUID or name of the device profile to update"),
             alarmType: z.string().describe("The name of the alarm (e.g., 'Motion Detected')"),
             severity: z.enum(["CRITICAL", "MAJOR", "MINOR", "WARNING", "INDETERMINATE"]).describe("Alarm severity"),
             conditionKey: z.string().describe("The telemetry key to monitor (e.g., 'motion')"),
             conditionValueType: z.enum(["NUMERIC", "STRING", "BOOLEAN"]).describe("Type of the telemetry value"),
             conditionOperation: z.enum(["EQUAL", "NOT_EQUAL", "GREATER", "LESS", "GREATER_OR_EQUAL", "LESS_OR_EQUAL"]),
-            conditionThreshold: z.any().describe("The threshold value that triggers the alarm")
+            conditionThreshold: z.any().describe("The threshold value that triggers the alarm"),
+            propagate: z.boolean().optional().default(false).describe("Whether to propagate alarm to related entities")
         })
     }),
     __metadata("design:type", Function),
@@ -862,6 +1170,81 @@ __decorate([
     __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], ThingsBoardTools.prototype, "removeEntitiesFromGroup", null);
+__decorate([
+    Tool({
+        name: "list_assets",
+        description: "List ThingsBoard assets with paging and optional search/type filter.",
+        inputSchema: z.object({
+            pageSize: z.number().optional().default(20).describe("Number of assets per page"),
+            page: z.number().optional().default(0).describe("Page index (0-based)"),
+            textSearch: z.string().optional().describe("Optional name search filter"),
+            type: z.string().optional().describe("Optional asset type filter")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "listAssets", null);
+__decorate([
+    Tool({
+        name: "list_customers",
+        description: "List ThingsBoard customers with paging and optional search filter.",
+        inputSchema: z.object({
+            pageSize: z.number().optional().default(20).describe("Number of customers per page"),
+            page: z.number().optional().default(0).describe("Page index (0-based)"),
+            textSearch: z.string().optional().describe("Optional title search filter")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "listCustomers", null);
+__decorate([
+    Tool({
+        name: "create_entity_relation",
+        description: "Create a ThingsBoard entity relation connecting two entities (e.g. Asset -> Device, Asset -> Asset, Customer -> Device) via 'Contains' or 'Manages'.",
+        inputSchema: z.object({
+            fromType: z.enum(["DEVICE", "ASSET", "CUSTOMER", "DASHBOARD", "RULE_CHAIN", "USER"]).describe("Source entity type"),
+            fromId: z.string().describe("Source entity UUID"),
+            toType: z.enum(["DEVICE", "ASSET", "CUSTOMER", "DASHBOARD", "RULE_CHAIN", "USER"]).describe("Destination entity type"),
+            toId: z.string().describe("Destination entity UUID"),
+            relationType: z.string().optional().default("Contains").describe("Relation type (default: 'Contains')")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "createEntityRelation", null);
+__decorate([
+    Tool({
+        name: "get_entity_relations",
+        description: "Get all outgoing or incoming ThingsBoard relations for an entity.",
+        inputSchema: z.object({
+            entityType: z.enum(["DEVICE", "ASSET", "CUSTOMER", "DASHBOARD", "RULE_CHAIN", "USER"]).describe("Entity type"),
+            entityId: z.string().describe("Entity UUID"),
+            direction: z.enum(["FROM", "TO"]).optional().default("FROM").describe("'FROM' for outgoing relations, 'TO' for incoming relations")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "getEntityRelations", null);
+__decorate([
+    Tool({
+        name: "delete_entity_relation",
+        description: "Delete a ThingsBoard relation between two entities.",
+        inputSchema: z.object({
+            fromType: z.enum(["DEVICE", "ASSET", "CUSTOMER", "DASHBOARD", "RULE_CHAIN", "USER"]).describe("Source entity type"),
+            fromId: z.string().describe("Source entity UUID"),
+            toType: z.enum(["DEVICE", "ASSET", "CUSTOMER", "DASHBOARD", "RULE_CHAIN", "USER"]).describe("Destination entity type"),
+            toId: z.string().describe("Destination entity UUID"),
+            relationType: z.string().optional().default("Contains").describe("Relation type (default: 'Contains')")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], ThingsBoardTools.prototype, "deleteEntityRelation", null);
 __decorate([
     Tool({
         name: "configure_credentials",

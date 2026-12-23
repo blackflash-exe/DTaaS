@@ -1,13 +1,5 @@
 import { ExecutionContext } from "@nitrostack/core";
 export declare class DigitalTwinTools {
-    getSmartHomePrompt(args: Record<string, any>, ctx: ExecutionContext): Promise<{
-        role: "user";
-        content: string;
-    }[]>;
-    getSmartFactoryPrompt(args: Record<string, any>, ctx: ExecutionContext): Promise<{
-        role: "user";
-        content: string;
-    }[]>;
     createDigitalTwin(input: {
         prompt: string;
     }, ctx: ExecutionContext): Promise<{
@@ -37,6 +29,21 @@ export declare class DigitalTwinTools {
             }[];
             ruleChains: {
                 name: string;
+                debugMode?: boolean | undefined;
+                connections?: {
+                    fromNode: string;
+                    toNode: string;
+                    relation?: string | undefined;
+                }[] | undefined;
+                nodes?: {
+                    name: string;
+                    component: string;
+                    debugMode?: boolean | undefined;
+                    componentType?: string | undefined;
+                    configuration?: Record<string, any> | undefined;
+                }[] | undefined;
+                firstNode?: string | undefined;
+                setAsRoot?: boolean | undefined;
             }[];
             customers: {
                 title: string;
@@ -90,6 +97,21 @@ export declare class DigitalTwinTools {
             }[];
             ruleChains: {
                 name: string;
+                debugMode?: boolean | undefined;
+                connections?: {
+                    fromNode: string;
+                    toNode: string;
+                    relation?: string | undefined;
+                }[] | undefined;
+                nodes?: {
+                    name: string;
+                    component: string;
+                    debugMode?: boolean | undefined;
+                    componentType?: string | undefined;
+                    configuration?: Record<string, any> | undefined;
+                }[] | undefined;
+                firstNode?: string | undefined;
+                setAsRoot?: boolean | undefined;
             }[];
             customers: {
                 title: string;

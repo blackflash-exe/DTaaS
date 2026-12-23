@@ -13,34 +13,26 @@ export class GeminiService {
         const ai = new GoogleGenAI({ apiKey });
         const models = [
             "gemini-2.5-flash",
-            "gemini-3.5-flash"
+            "gemini-2.0-flash",
+            "gemini-flash-latest"
         ];
 
-    for (const model of models) {
-
-        try {
-
-            const response =
-                await ai.models.generateContent({
-
+        let lastError = "";
+        for (const model of models) {
+            try {
+                const response = await ai.models.generateContent({
                     model,
-
                     contents: prompt
-
                 });
-
-            return response.text ?? "";
-
-        } catch (err) {
-
-            console.error(`${model} failed`);
-
+                if (response.text) {
+                    return response.text;
+                }
+            } catch (err: any) {
+                lastError = err?.message ?? String(err);
+                console.error(`${model} failed: ${lastError}`);
+            }
         }
 
+        throw new Error(`All Gemini models failed. Last error: ${lastError}`);
     }
-
-    throw new Error("All Gemini models failed.");
-
-}
-
 }

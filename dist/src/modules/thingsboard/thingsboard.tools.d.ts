@@ -13,6 +13,66 @@ export declare class ThingsBoardTools {
         message: any;
         device?: undefined;
     }>;
+    listDevices(input: {
+        pageSize?: number;
+        page?: number;
+        textSearch?: string;
+        type?: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        count: any;
+        totalElements: any;
+        devices: any;
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        count?: undefined;
+        totalElements?: undefined;
+        devices?: undefined;
+    }>;
+    getDevice(input: {
+        device: string;
+        includeCredentials?: boolean;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        device: any;
+        credentials: any;
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        device?: undefined;
+        credentials?: undefined;
+    }>;
+    sendDeviceTelemetry(input: {
+        device: string;
+        telemetry: Record<string, any>;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        message: string;
+        deviceId: any;
+        telemetry: Record<string, any>;
+    } | {
+        success: boolean;
+        message: any;
+        deviceId?: undefined;
+        telemetry?: undefined;
+    }>;
+    getDeviceTelemetry(input: {
+        device: string;
+        keys?: string[];
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        deviceId: any;
+        telemetry: any;
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        deviceId?: undefined;
+        telemetry?: undefined;
+    }>;
     saveAlarm(input: {
         originatorId: string;
         originatorType: string;
@@ -129,6 +189,21 @@ export declare class ThingsBoardTools {
         message: any;
         types?: undefined;
     }>;
+    listDeviceProfiles(input: {
+        pageSize?: number;
+        page?: number;
+        textSearch?: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        count: any;
+        profiles: any;
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        count?: undefined;
+        profiles?: undefined;
+    }>;
     getDeviceProfile(input: {
         profileId: string;
     }, ctx: ExecutionContext): Promise<{
@@ -140,6 +215,20 @@ export declare class ThingsBoardTools {
         message: any;
         profile?: undefined;
     }>;
+    assignRuleChainToDeviceProfile(input: {
+        profileId: string;
+        ruleChainId: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        message: string;
+        profileId: any;
+        defaultRuleChainId: any;
+    } | {
+        success: boolean;
+        message: any;
+        profileId?: undefined;
+        defaultRuleChainId?: undefined;
+    }>;
     addAlarmRuleToProfile(input: {
         profileId: string;
         alarmType: string;
@@ -148,6 +237,7 @@ export declare class ThingsBoardTools {
         conditionValueType: string;
         conditionOperation: string;
         conditionThreshold: any;
+        propagate?: boolean;
     }, ctx: ExecutionContext): Promise<{
         success: boolean;
         message: string;
@@ -272,6 +362,7 @@ export declare class ThingsBoardTools {
     deleteDevice(input: {
         deviceName: string;
     }, ctx: ExecutionContext): Promise<{
+        success: boolean;
         status: string;
         message: any;
     }>;
@@ -294,6 +385,7 @@ export declare class ThingsBoardTools {
     deleteCustomer(input: {
         customerTitle: string;
     }, ctx: ExecutionContext): Promise<{
+        success: boolean;
         status: string;
         message: any;
     }>;
@@ -313,6 +405,7 @@ export declare class ThingsBoardTools {
         groupName: string;
         groupType: string;
     }, ctx: ExecutionContext): Promise<{
+        success: boolean;
         status: string;
         message: any;
     }>;
@@ -321,6 +414,7 @@ export declare class ThingsBoardTools {
         entityType: string;
         entityNames: string;
     }, ctx: ExecutionContext): Promise<{
+        success: boolean;
         status: string;
         message: any;
     }>;
@@ -329,7 +423,74 @@ export declare class ThingsBoardTools {
         entityType: string;
         entityNames: string;
     }, ctx: ExecutionContext): Promise<{
+        success: boolean;
         status: string;
+        message: any;
+    }>;
+    listAssets(input: {
+        pageSize?: number;
+        page?: number;
+        textSearch?: string;
+        type?: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        count: any;
+        assets: any;
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        count?: undefined;
+        assets?: undefined;
+    }>;
+    listCustomers(input: {
+        pageSize?: number;
+        page?: number;
+        textSearch?: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        count: any;
+        customers: any;
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        count?: undefined;
+        customers?: undefined;
+    }>;
+    createEntityRelation(input: {
+        fromType: string;
+        fromId: string;
+        toType: string;
+        toId: string;
+        relationType?: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        message: any;
+    }>;
+    getEntityRelations(input: {
+        entityType: string;
+        entityId: string;
+        direction?: "FROM" | "TO";
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        count: any;
+        relations: any;
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        count?: undefined;
+        relations?: undefined;
+    }>;
+    deleteEntityRelation(input: {
+        fromType: string;
+        fromId: string;
+        toType: string;
+        toId: string;
+        relationType?: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
         message: any;
     }>;
     configureCredentials(input: {

@@ -9,6 +9,18 @@ export declare class ThingsBoardService {
     clearAlarm(alarmId: string): Promise<any>;
     getAlarmInfoById(alarmId: string): Promise<any>;
     getDeviceByName(deviceName: string): Promise<any>;
+    getDeviceById(deviceId: string): Promise<any>;
+    listDevices(pageSize?: number, page?: number, textSearch?: string, type?: string): Promise<any>;
+    getDeviceCredentials(deviceId: string): Promise<any>;
+    sendDeviceTelemetry(deviceId: string, telemetry: Record<string, any>): Promise<any>;
+    getDeviceLatestTelemetry(deviceId: string, keys?: string[]): Promise<any>;
+    listAssets(pageSize?: number, page?: number, textSearch?: string, type?: string): Promise<any>;
+    listCustomers(pageSize?: number, page?: number, textSearch?: string): Promise<any>;
+    listDeviceProfiles(pageSize?: number, page?: number, textSearch?: string): Promise<any>;
+    saveRelation(fromType: string, fromId: string, toType: string, toId: string, relationType?: string, relationTypeGroup?: string): Promise<any>;
+    deleteRelation(fromType: string, fromId: string, toType: string, toId: string, relationType?: string, relationTypeGroup?: string): Promise<any>;
+    getRelationsFrom(fromType: string, fromId: string, relationTypeGroup?: string): Promise<any>;
+    getRelationsTo(toType: string, toId: string, relationTypeGroup?: string): Promise<any>;
     deleteDevice(deviceId: string): Promise<any>;
     createCustomer(title: string, email?: string, phone?: string, address?: string, city?: string, country?: string): Promise<any>;
     getCustomerByTitle(customerTitle: string): Promise<any>;

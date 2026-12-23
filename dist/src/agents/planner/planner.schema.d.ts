@@ -24,10 +24,75 @@ export declare const DashboardSchema: z.ZodObject<{
 }>;
 export declare const RuleChainSchema: z.ZodObject<{
     name: z.ZodString;
+    debugMode: z.ZodOptional<z.ZodBoolean>;
+    setAsRoot: z.ZodOptional<z.ZodBoolean>;
+    firstNode: z.ZodOptional<z.ZodString>;
+    nodes: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        name: z.ZodString;
+        component: z.ZodString;
+        componentType: z.ZodOptional<z.ZodString>;
+        configuration: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodAny>>;
+        debugMode: z.ZodOptional<z.ZodBoolean>;
+    }, "strip", z.ZodTypeAny, {
+        name: string;
+        component: string;
+        debugMode?: boolean | undefined;
+        componentType?: string | undefined;
+        configuration?: Record<string, any> | undefined;
+    }, {
+        name: string;
+        component: string;
+        debugMode?: boolean | undefined;
+        componentType?: string | undefined;
+        configuration?: Record<string, any> | undefined;
+    }>, "many">>;
+    connections: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        fromNode: z.ZodString;
+        toNode: z.ZodString;
+        relation: z.ZodOptional<z.ZodString>;
+    }, "strip", z.ZodTypeAny, {
+        fromNode: string;
+        toNode: string;
+        relation?: string | undefined;
+    }, {
+        fromNode: string;
+        toNode: string;
+        relation?: string | undefined;
+    }>, "many">>;
 }, "strip", z.ZodTypeAny, {
     name: string;
+    debugMode?: boolean | undefined;
+    connections?: {
+        fromNode: string;
+        toNode: string;
+        relation?: string | undefined;
+    }[] | undefined;
+    nodes?: {
+        name: string;
+        component: string;
+        debugMode?: boolean | undefined;
+        componentType?: string | undefined;
+        configuration?: Record<string, any> | undefined;
+    }[] | undefined;
+    firstNode?: string | undefined;
+    setAsRoot?: boolean | undefined;
 }, {
     name: string;
+    debugMode?: boolean | undefined;
+    connections?: {
+        fromNode: string;
+        toNode: string;
+        relation?: string | undefined;
+    }[] | undefined;
+    nodes?: {
+        name: string;
+        component: string;
+        debugMode?: boolean | undefined;
+        componentType?: string | undefined;
+        configuration?: Record<string, any> | undefined;
+    }[] | undefined;
+    firstNode?: string | undefined;
+    setAsRoot?: boolean | undefined;
 }>;
 export declare const UserSchema: z.ZodObject<{
     email: z.ZodString;
@@ -124,10 +189,75 @@ export declare const TwinSpecificationSchema: z.ZodObject<{
     }>, "many">>;
     ruleChains: z.ZodDefault<z.ZodArray<z.ZodObject<{
         name: z.ZodString;
+        debugMode: z.ZodOptional<z.ZodBoolean>;
+        setAsRoot: z.ZodOptional<z.ZodBoolean>;
+        firstNode: z.ZodOptional<z.ZodString>;
+        nodes: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            name: z.ZodString;
+            component: z.ZodString;
+            componentType: z.ZodOptional<z.ZodString>;
+            configuration: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodAny>>;
+            debugMode: z.ZodOptional<z.ZodBoolean>;
+        }, "strip", z.ZodTypeAny, {
+            name: string;
+            component: string;
+            debugMode?: boolean | undefined;
+            componentType?: string | undefined;
+            configuration?: Record<string, any> | undefined;
+        }, {
+            name: string;
+            component: string;
+            debugMode?: boolean | undefined;
+            componentType?: string | undefined;
+            configuration?: Record<string, any> | undefined;
+        }>, "many">>;
+        connections: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            fromNode: z.ZodString;
+            toNode: z.ZodString;
+            relation: z.ZodOptional<z.ZodString>;
+        }, "strip", z.ZodTypeAny, {
+            fromNode: string;
+            toNode: string;
+            relation?: string | undefined;
+        }, {
+            fromNode: string;
+            toNode: string;
+            relation?: string | undefined;
+        }>, "many">>;
     }, "strip", z.ZodTypeAny, {
         name: string;
+        debugMode?: boolean | undefined;
+        connections?: {
+            fromNode: string;
+            toNode: string;
+            relation?: string | undefined;
+        }[] | undefined;
+        nodes?: {
+            name: string;
+            component: string;
+            debugMode?: boolean | undefined;
+            componentType?: string | undefined;
+            configuration?: Record<string, any> | undefined;
+        }[] | undefined;
+        firstNode?: string | undefined;
+        setAsRoot?: boolean | undefined;
     }, {
         name: string;
+        debugMode?: boolean | undefined;
+        connections?: {
+            fromNode: string;
+            toNode: string;
+            relation?: string | undefined;
+        }[] | undefined;
+        nodes?: {
+            name: string;
+            component: string;
+            debugMode?: boolean | undefined;
+            componentType?: string | undefined;
+            configuration?: Record<string, any> | undefined;
+        }[] | undefined;
+        firstNode?: string | undefined;
+        setAsRoot?: boolean | undefined;
     }>, "many">>;
     alarms: z.ZodDefault<z.ZodArray<z.ZodObject<{
         type: z.ZodString;
@@ -221,6 +351,21 @@ export declare const TwinSpecificationSchema: z.ZodObject<{
     }[];
     ruleChains: {
         name: string;
+        debugMode?: boolean | undefined;
+        connections?: {
+            fromNode: string;
+            toNode: string;
+            relation?: string | undefined;
+        }[] | undefined;
+        nodes?: {
+            name: string;
+            component: string;
+            debugMode?: boolean | undefined;
+            componentType?: string | undefined;
+            configuration?: Record<string, any> | undefined;
+        }[] | undefined;
+        firstNode?: string | undefined;
+        setAsRoot?: boolean | undefined;
     }[];
     customers: {
         title: string;
@@ -261,6 +406,21 @@ export declare const TwinSpecificationSchema: z.ZodObject<{
     }[] | undefined;
     ruleChains?: {
         name: string;
+        debugMode?: boolean | undefined;
+        connections?: {
+            fromNode: string;
+            toNode: string;
+            relation?: string | undefined;
+        }[] | undefined;
+        nodes?: {
+            name: string;
+            component: string;
+            debugMode?: boolean | undefined;
+            componentType?: string | undefined;
+            configuration?: Record<string, any> | undefined;
+        }[] | undefined;
+        firstNode?: string | undefined;
+        setAsRoot?: boolean | undefined;
     }[] | undefined;
     customers?: {
         title: string;

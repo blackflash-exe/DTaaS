@@ -6,6 +6,7 @@ export interface TBConfig {
 export declare class ThingsBoardConfig {
     private static configPath;
     static get(): TBConfig;
+    private static normalizeApiKey;
     static save(config: TBConfig): void;
     static hasConfig(): boolean;
     static hasGeminiConfig(): boolean;

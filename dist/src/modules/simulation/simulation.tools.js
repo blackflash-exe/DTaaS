@@ -114,6 +114,40 @@ export class SimulationTools {
             };
         }
     }
+    async listSimulationModels(input, ctx) {
+        ctx.logger.info(`Listing simulation models${input.domain ? ` for domain ${input.domain}` : ""}`);
+        try {
+            const models = this.modelStore.list(input.domain);
+            return {
+                success: true,
+                count: models.length,
+                models: models.map(m => ({
+                    id: m.id,
+                    domain: m.domain,
+                    mode: m.mode,
+                    status: m.status,
+                    stateVars: m.stateVars,
+                    requiresExpertReview: m.requiresExpertReview
+                }))
+            };
+        }
+        catch (e) {
+            return { success: false, message: e.message };
+        }
+    }
+    async getSimulationModel(input, ctx) {
+        ctx.logger.info(`Fetching simulation model ${input.modelId}`);
+        try {
+            const model = this.modelStore.get(input.modelId);
+            if (!model) {
+                return { success: false, message: `Model with ID ${input.modelId} not found.` };
+            }
+            return { success: true, model };
+        }
+        catch (e) {
+            return { success: false, message: e.message };
+        }
+    }
     async approveSimulationModel(input, ctx) {
         ctx.logger.info(`Approving simulation model ${input.modelId} by ${input.reviewedBy}`);
         try {
@@ -209,6 +243,30 @@ __decorate([
     __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], SimulationTools.prototype, "runSimulationTool", null);
+__decorate([
+    Tool({
+        name: "list_simulation_models",
+        description: "List all saved simulation models, optionally filtered by domain.",
+        inputSchema: z.object({
+            domain: z.string().optional().describe("Optional domain filter (e.g., 'thermodynamics', 'mechanical')")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], SimulationTools.prototype, "listSimulationModels", null);
+__decorate([
+    Tool({
+        name: "get_simulation_model",
+        description: "Get the full definition (parameters, equations/rates/rules, status) of a saved simulation model by ID.",
+        inputSchema: z.object({
+            modelId: z.string().describe("UUID of the simulation model")
+        })
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], SimulationTools.prototype, "getSimulationModel", null);
 __decorate([
     Tool({
         name: "approve_simulation_model",
