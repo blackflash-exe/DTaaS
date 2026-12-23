@@ -21,6 +21,17 @@ export declare class SyncTools {
         message?: undefined;
         device?: undefined;
     }>;
+    listSyncedDevices(input: {}, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        count: number;
+        devices: import("./device-data.service.js").SyncRegistryEntry[];
+        error?: undefined;
+    } | {
+        success: boolean;
+        error: any;
+        count?: undefined;
+        devices?: undefined;
+    }>;
     unregisterDevice(input: {
         deviceId: string;
     }, ctx: ExecutionContext): Promise<{

@@ -1,20 +1,38 @@
 import axios from "axios";
 import * as dotenv from "dotenv";
+import { ThingsBoardConfig } from "./tb-config.js";
 
 dotenv.config();
 
 export class ThingsBoardService {
-    private readonly TB_URL = process.env.TB_URL!;
-    private readonly API_KEY = process.env.TB_API_KEY!;
+    private get TB_URL(): string {
+        if (!ThingsBoardConfig.hasConfig()) {
+            throw new Error("ThingsBoard connection is not configured. Ask the user in the chat for their ThingsBoard URL and API Key (or Tenant Admin JWT token) so you can configure it on their own cloud instance using the 'configure_credentials' tool.");
+        }
+        return ThingsBoardConfig.getUrl();
+    }
 
-    private readonly headers = {
-        "Content-Type": "application/json",
-        "X-Authorization": `ApiKey ${this.API_KEY}`
-    };
+    private get headers() {
+        if (!ThingsBoardConfig.hasConfig()) {
+            throw new Error("ThingsBoard connection is not configured. Ask the user in the chat for their ThingsBoard URL and API Key (or Tenant Admin JWT token) so you can configure it on their own cloud instance using the 'configure_credentials' tool.");
+        }
+        return {
+            "Content-Type": "application/json",
+            "X-Authorization": ThingsBoardConfig.getAuthHeaderValue()
+        };
+    }
 
 // --- Device Operations ---
 
 async createDevice(deviceName: string, deviceType: string, label?: string) {
+    try {
+        const existing = await this.getDeviceByName(deviceName);
+        if (existing) {
+            return existing;
+        }
+    } catch (e) {
+        // Ignore errors (e.g. 404 not found) and proceed to create
+    }
     const response = await axios.post(
         `${this.TB_URL}/api/device`,
         { name: deviceName, type: deviceType, label: label ?? deviceType },
@@ -60,6 +78,14 @@ async saveAlarm(alarmData: any) {
         assetType: string,
         label?: string
     ) {
+        try {
+            const existing = await this.getAssetByName(assetName);
+            if (existing) {
+                return existing;
+            }
+        } catch {
+            // Ignore errors (e.g. 404 not found) and proceed to create
+        }
         const response = await axios.post(
             `${this.TB_URL}/api/asset`,
             {
@@ -98,6 +124,139 @@ async saveAlarm(alarmData: any) {
         return response.data;
     }
 
+    async getDeviceById(deviceId: string) {
+        const response = await axios.get(
+            `${this.TB_URL}/api/device/${deviceId}`,
+            { headers: this.headers }
+        );
+        return response.data;
+    }
+
+    async listDevices(pageSize: number = 20, page: number = 0, textSearch?: string, type?: string) {
+        const params: any = { pageSize, page };
+        if (textSearch) params.textSearch = textSearch;
+        if (type) params.type = type;
+        const response = await axios.get(
+            `${this.TB_URL}/api/tenant/devices`,
+            { headers: this.headers, params }
+        );
+        return response.data;
+    }
+
+    async getDeviceCredentials(deviceId: string) {
+        const response = await axios.get(
+            `${this.TB_URL}/api/device/${deviceId}/credentials`,
+            { headers: this.headers }
+        );
+        return response.data;
+    }
+
+    async sendDeviceTelemetry(deviceId: string, telemetry: Record<string, any>) {
+        const response = await axios.post(
+            `${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/timeseries/ANY`,
+            telemetry,
+            { headers: this.headers }
+        );
+        return response.data || { status: "OK" };
+    }
+
+    async getDeviceLatestTelemetry(deviceId: string, keys?: string[]) {
+        let targetKeys = keys;
+        if (!targetKeys || targetKeys.length === 0) {
+            const keysRes = await axios.get(
+                `${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/keys/timeseries`,
+                { headers: this.headers }
+            );
+            targetKeys = keysRes.data ?? [];
+        }
+        if (!targetKeys || targetKeys.length === 0) {
+            return {};
+        }
+        const response = await axios.get(
+            `${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/values/timeseries`,
+            { headers: this.headers, params: { keys: targetKeys.join(",") } }
+        );
+        return response.data;
+    }
+
+    async listAssets(pageSize: number = 20, page: number = 0, textSearch?: string, type?: string) {
+        const params: any = { pageSize, page };
+        if (textSearch) params.textSearch = textSearch;
+        if (type) params.type = type;
+        const response = await axios.get(
+            `${this.TB_URL}/api/tenant/assets`,
+            { headers: this.headers, params }
+        );
+        return response.data;
+    }
+
+    async listCustomers(pageSize: number = 20, page: number = 0, textSearch?: string) {
+        const params: any = { pageSize, page };
+        if (textSearch) params.textSearch = textSearch;
+        const response = await axios.get(
+            `${this.TB_URL}/api/customers`,
+            { headers: this.headers, params }
+        );
+        return response.data;
+    }
+
+    async listDeviceProfiles(pageSize: number = 20, page: number = 0, textSearch?: string) {
+        const params: any = { pageSize, page };
+        if (textSearch) params.textSearch = textSearch;
+        const response = await axios.get(
+            `${this.TB_URL}/api/deviceProfiles`,
+            { headers: this.headers, params }
+        );
+        return response.data;
+    }
+
+    async saveRelation(fromType: string, fromId: string, toType: string, toId: string, relationType: string = "Contains", relationTypeGroup: string = "COMMON") {
+        const response = await axios.post(
+            `${this.TB_URL}/api/relation`,
+            {
+                from: { entityType: fromType, id: fromId },
+                to: { entityType: toType, id: toId },
+                type: relationType,
+                typeGroup: relationTypeGroup
+            },
+            { headers: this.headers }
+        );
+        return response.data || { status: "OK" };
+    }
+
+    async deleteRelation(fromType: string, fromId: string, toType: string, toId: string, relationType: string = "Contains", relationTypeGroup: string = "COMMON") {
+        const response = await axios.delete(
+            `${this.TB_URL}/api/relation`,
+            {
+                headers: this.headers,
+                params: { fromId, fromType, relationType, relationTypeGroup, toId, toType }
+            }
+        );
+        return response.data || { status: "OK" };
+    }
+
+    async getRelationsFrom(fromType: string, fromId: string, relationTypeGroup: string = "COMMON") {
+        const response = await axios.get(
+            `${this.TB_URL}/api/relations`,
+            {
+                headers: this.headers,
+                params: { fromId, fromType, relationTypeGroup }
+            }
+        );
+        return response.data;
+    }
+
+    async getRelationsTo(toType: string, toId: string, relationTypeGroup: string = "COMMON") {
+        const response = await axios.get(
+            `${this.TB_URL}/api/relations`,
+            {
+                headers: this.headers,
+                params: { toId, toType, relationTypeGroup }
+            }
+        );
+        return response.data;
+    }
+
     async deleteDevice(deviceId: string) {
         const response = await axios.delete(
             `${this.TB_URL}/api/device/${deviceId}`,
@@ -109,6 +268,14 @@ async saveAlarm(alarmData: any) {
     // --- Customer Operations ---
 
     async createCustomer(title: string, email?: string, phone?: string, address?: string, city?: string, country?: string) {
+        try {
+            const existing = await this.getCustomerByTitle(title);
+            if (existing) {
+                return existing;
+            }
+        } catch (e) {
+            // Ignore errors (e.g. 404 not found) and proceed to create
+        }
         const response = await axios.post(
             `${this.TB_URL}/api/customer`,
             { title, email, phone, address, city, country },
@@ -343,6 +510,34 @@ async saveAlarm(alarmData: any) {
         scenario: string = "Typical Day", 
         telemetryRateSeconds: number = 5
     ) {
+        try {
+            const existing = await this.getDeviceByName(deviceName);
+            if (existing) {
+                // Update existing device to act as an emulator
+                existing.type = emulatorType;
+                existing.additionalInfo = {
+                    ...(existing.additionalInfo ?? {}),
+                    isEmulator: true,
+                    emulatorScenario: scenario,
+                    telemetryRate: telemetryRateSeconds
+                };
+                const deviceResponse = await axios.post(
+                    `${this.TB_URL}/api/device`,
+                    existing,
+                    { headers: this.headers }
+                );
+                return {
+                    device: deviceResponse.data,
+                    emulatorType,
+                    scenario,
+                    telemetryRateSeconds,
+                    status: "RUNNING"
+                };
+            }
+        } catch (e) {
+            // Ignore error and proceed to create
+        }
+
         // Create standard device marked as EMULATOR in type/additionalInfo
         const deviceResponse = await axios.post(
             `${this.TB_URL}/api/device`,

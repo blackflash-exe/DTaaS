@@ -82,6 +82,37 @@ export declare class SimulationTools {
         paramsUsed?: undefined;
         resultHistory?: undefined;
     }>;
+    listSimulationModels(input: {
+        domain?: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        count: number;
+        models: {
+            id: string;
+            domain: string;
+            mode: "equations" | "rates" | "rules";
+            status: "draft" | "reviewed" | "trusted";
+            stateVars: string[];
+            requiresExpertReview: boolean;
+        }[];
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        count?: undefined;
+        models?: undefined;
+    }>;
+    getSimulationModel(input: {
+        modelId: string;
+    }, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        model: DeclarativeModel;
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        model?: undefined;
+    }>;
     approveSimulationModel(input: {
         modelId: string;
         reviewedBy: string;

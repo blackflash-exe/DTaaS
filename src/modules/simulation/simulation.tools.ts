@@ -180,6 +180,60 @@ export class SimulationTools {
     }
 
     @Tool({
+        name: "list_simulation_models",
+        description: "List all saved simulation models, optionally filtered by domain.",
+        inputSchema: z.object({
+            domain: z.string().optional().describe("Optional domain filter (e.g., 'thermodynamics', 'mechanical')")
+        })
+    })
+    async listSimulationModels(
+        input: { domain?: string },
+        ctx: ExecutionContext
+    ) {
+        ctx.logger.info(`Listing simulation models${input.domain ? ` for domain ${input.domain}` : ""}`);
+        try {
+            const models = this.modelStore.list(input.domain);
+            return {
+                success: true,
+                count: models.length,
+                models: models.map(m => ({
+                    id: m.id,
+                    domain: m.domain,
+                    mode: m.mode,
+                    status: m.status,
+                    stateVars: m.stateVars,
+                    requiresExpertReview: m.requiresExpertReview
+                }))
+            };
+        } catch (e: any) {
+            return { success: false, message: e.message };
+        }
+    }
+
+    @Tool({
+        name: "get_simulation_model",
+        description: "Get the full definition (parameters, equations/rates/rules, status) of a saved simulation model by ID.",
+        inputSchema: z.object({
+            modelId: z.string().describe("UUID of the simulation model")
+        })
+    })
+    async getSimulationModel(
+        input: { modelId: string },
+        ctx: ExecutionContext
+    ) {
+        ctx.logger.info(`Fetching simulation model ${input.modelId}`);
+        try {
+            const model = this.modelStore.get(input.modelId);
+            if (!model) {
+                return { success: false, message: `Model with ID ${input.modelId} not found.` };
+            }
+            return { success: true, model };
+        } catch (e: any) {
+            return { success: false, message: e.message };
+        }
+    }
+
+    @Tool({
         name: "approve_simulation_model",
         description: "Marks a simulation model as reviewed/trusted, optionally correcting its equations.",
         inputSchema: z.object({

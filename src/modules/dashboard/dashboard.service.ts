@@ -7,13 +7,26 @@ dotenv.config();
 
 // ─── Auth headers ────────────────────────────────────────────────────────────
 
-const TB_URL  = process.env.TB_URL!;
-const API_KEY = process.env.TB_API_KEY!;
+import { ThingsBoardConfig } from "../thingsboard/tb-config.js";
 
-const headers = () => ({
-    "Content-Type": "application/json",
-    "X-Authorization": `ApiKey ${API_KEY}`
-});
+const TB_URL = {
+    toString() {
+        if (!ThingsBoardConfig.hasConfig()) {
+            throw new Error("ThingsBoard connection is not configured. Ask the user in the chat for their ThingsBoard URL and API Key (or Tenant Admin JWT token) so you can configure it on their own cloud instance using the 'configure_credentials' tool.");
+        }
+        return ThingsBoardConfig.getUrl();
+    }
+};
+
+const headers = () => {
+    if (!ThingsBoardConfig.hasConfig()) {
+        throw new Error("ThingsBoard connection is not configured. Ask the user in the chat for their ThingsBoard URL and API Key (or Tenant Admin JWT token) so you can configure it on their own cloud instance using the 'configure_credentials' tool.");
+    }
+    return {
+        "Content-Type": "application/json",
+        "X-Authorization": ThingsBoardConfig.getAuthHeaderValue()
+    };
+};
 
 // ─── Widget type map ──────────────────────────────────────────────────────────
 //  Maps a friendly name to the real ThingsBoard bundleAlias + typeAlias.
@@ -121,10 +134,44 @@ async function fetchWidgetDescriptor(kind: WidgetKind) {
 // ─── Exported service class ───────────────────────────────────────────────────
 
 export class DashboardService {
+    private static locks = new Map<string, Promise<void>>();
+
+    private async withDashboardLock<T>(dashboardId: string, fn: () => Promise<T>): Promise<T> {
+        const previous = DashboardService.locks.get(dashboardId) ?? Promise.resolve();
+        let release!: () => void;
+        const current = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const chained = previous.then(() => current);
+        DashboardService.locks.set(dashboardId, chained);
+
+        await previous;
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (DashboardService.locks.get(dashboardId) === chained) {
+                DashboardService.locks.delete(dashboardId);
+            }
+        }
+    }
 
     // ── Dashboard CRUD ────────────────────────────────────────────────────────
 
     async createDashboard(title: string) {
+        try {
+            const existingId = await this.resolveDashboardId(title);
+            if (existingId) {
+                const response = await axios.get(
+                    `${TB_URL}/api/dashboard/${existingId}`,
+                    { headers: headers() }
+                );
+                return response.data;
+            }
+        } catch (e) {
+            // Ignore errors (e.g. not found) and proceed to create
+        }
+
         const response = await axios.post(
             `${TB_URL}/api/dashboard`,
             {
@@ -242,7 +289,7 @@ export class DashboardService {
         return response.data;
     }
 
-    async deleteDashboard(dashboardIdOrName: string) {
+    async deleteDashboard(dashboardIdOrName?: string) {
         const dashboardId = await this.resolveDashboardId(dashboardIdOrName);
         await axios.delete(
             `${TB_URL}/api/dashboard/${dashboardId}`,
@@ -255,203 +302,213 @@ export class DashboardService {
     async addSmartWidget(
         dashboardId: string | undefined,
         deviceId: string,
-        widgetTitle?: string
+        widgetTitle?: string,
+        telemetryKeysInput?: string[],
+        widgetTypeOverride?: WidgetKind
     ) {
+        const resolvedDashboardId = await this.resolveDashboardId(dashboardId);
 
-        // 1. Fetch the device's telemetry keys from ThingsBoard
-        let keysRes = await axios.get(
-    `${TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/keys/timeseries`,
-    { headers: headers() }
-);
+        let telemetryKeys: string[] = telemetryKeysInput ?? [];
 
-let telemetryKeys: string[] = keysRes.data;
+        if (telemetryKeys.length > 0) {
+            // Write initial dummy telemetry for these keys so ThingsBoard is aware of them
+            const dummyData: Record<string, any> = {};
+            for (const key of telemetryKeys) {
+                if (key.toLowerCase().includes("battery") || key.toLowerCase().includes("level") || key.toLowerCase().includes("fill")) {
+                    dummyData[key] = 100;
+                } else if (key.toLowerCase().includes("status") || key.toLowerCase().includes("mode")) {
+                    dummyData[key] = "idle";
+                } else {
+                    dummyData[key] = 0;
+                }
+            }
+            await axios.post(
+                `${TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/timeseries/ANY`,
+                dummyData,
+                { headers: headers() }
+            );
+        } else {
+            // 1. Fetch the device's telemetry keys from ThingsBoard
+            let keysRes = await axios.get(
+                `${TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/keys/timeseries`,
+                { headers: headers() }
+            );
 
-if (telemetryKeys.length === 0) {
+            telemetryKeys = keysRes.data;
 
-    const randomTelemetry = {
+            if (telemetryKeys.length === 0) {
+                const randomTelemetry = {
+                    temperature: Math.floor(Math.random() * 15) + 20,
+                    humidity: Math.floor(Math.random() * 40) + 40,
+                    battery: Math.floor(Math.random() * 40) + 60,
+                    pressure: Math.floor(Math.random() * 30) + 980
+                };
 
-        temperature:
-            Math.floor(Math.random() * 15) + 20,
+                await axios.post(
+                    `${TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/timeseries/ANY`,
+                    randomTelemetry,
+                    { headers: headers() }
+                );
 
-        humidity:
-            Math.floor(Math.random() * 40) + 40,
+                await new Promise(resolve =>
+                    setTimeout(resolve, 1000)
+                );
 
-        battery:
-            Math.floor(Math.random() * 40) + 60,
+                keysRes = await axios.get(
+                    `${TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/keys/timeseries`,
+                    { headers: headers() }
+                );
 
-        pressure:
-            Math.floor(Math.random() * 30) + 980
+                telemetryKeys = keysRes.data;
+            }
+        }
 
-    };
-
-    await axios.post(
-
-        `${TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/timeseries/ANY`,
-
-        randomTelemetry,
-
-        { headers: headers() }
-
-    );
-
-    await new Promise(resolve =>
-        setTimeout(resolve, 1000)
-    );
-
-    keysRes = await axios.get(
-
-        `${TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/keys/timeseries`,
-
-        { headers: headers() }
-
-    );
-
-    telemetryKeys = keysRes.data;
-
-}
-
-        // 2. Pick the best widget type based on key names + count
-        const kind = pickWidgetKind(telemetryKeys);
+        // 2. Pick the best widget type based on override or key names + count
+        const kind = widgetTypeOverride ?? pickWidgetKind(telemetryKeys);
         const { bundleAlias, typeAlias, type, defaultConfig } =
             await fetchWidgetDescriptor(kind);
 
-        // 3. Fetch the existing dashboard
-        const dashboard = await this.getDashboard(dashboardId);
-        const config = dashboard.configuration ?? {};
+        return this.withDashboardLock(resolvedDashboardId, async () => {
+            // 3. Fetch the existing dashboard
+            const dashboard = await this.getDashboard(resolvedDashboardId);
+            const config = dashboard.configuration ?? {};
 
-        if (!config.widgets)       config.widgets = {};
-        if (!config.entityAliases) config.entityAliases = {};
+            if (!config.widgets)       config.widgets = {};
+            if (!config.entityAliases) config.entityAliases = {};
 
-        const states      = config.states ?? {};
-        const defState    = states.default ?? { name: "Default", root: true, layouts: {} };
-        const mainLayout  = defState.layouts?.main ?? {
-            widgets: {},
-            gridSettings: { backgroundColor: "#eeeeee", columns: 24, margin: 10, backgroundSizeMode: "100%" }
-        };
-        if (!mainLayout.widgets) mainLayout.widgets = {};
+            const states      = config.states ?? {};
+            const defState    = states.default ?? { name: "Default", root: true, layouts: {} };
+            const mainLayout  = defState.layouts?.main ?? {
+                widgets: {},
+                gridSettings: { backgroundColor: "#eeeeee", columns: 24, margin: 10, backgroundSizeMode: "100%" }
+            };
+            if (!mainLayout.widgets) mainLayout.widgets = {};
 
-        // Read the existing grid column count so our sizeX values are correct
-        const gridCols: number = mainLayout.gridSettings?.columns ?? 24;
+            // Read the existing grid column count so our sizeX values are correct
+            const gridCols: number = mainLayout.gridSettings?.columns ?? 24;
 
-        // Layout dimensions scaled to the actual grid column count
-        const layoutDims: Record<WidgetKind, { sizeX: number; sizeY: number }> = {
-            timeseries_chart: { sizeX: gridCols,      sizeY: 8 },  // full width
-            alarm_table:      { sizeX: gridCols,      sizeY: 9 },  // full width
-            value_card:       { sizeX: gridCols / 2,  sizeY: 5 },  // half width
-            gauge:            { sizeX: gridCols / 3,  sizeY: 7 },  // one-third width
-        };
+            // Layout dimensions scaled to the actual grid column count
+            const layoutDims: Record<WidgetKind, { sizeX: number; sizeY: number }> = {
+                timeseries_chart: { sizeX: gridCols,      sizeY: 8 },  // full width
+                alarm_table:      { sizeX: gridCols,      sizeY: 9 },  // full width
+                value_card:       { sizeX: gridCols / 2,  sizeY: 5 },  // half width
+                gauge:            { sizeX: gridCols / 3,  sizeY: 7 },  // one-third width
+            };
 
-        const dims = layoutDims[kind];
+            const dims = layoutDims[kind];
 
-        // 4. Determine next grid position dynamically using grid packing
-        const { row, col } = findNextFreePosition(
-            mainLayout.widgets as Record<string, any>,
-            dims.sizeX,
-            dims.sizeY,
-            gridCols
-        );
+            // 4. Determine next grid position dynamically using grid packing
+            const { row, col } = findNextFreePosition(
+                mainLayout.widgets as Record<string, any>,
+                dims.sizeX,
+                dims.sizeY,
+                gridCols
+            );
 
-        // 5. Build entity alias for the device
-        const aliasId = `device-alias-${deviceId.substring(0, 8)}`;
-        config.entityAliases[aliasId] = {
-            id:     aliasId,
-            alias:  "Device",
-            filter: {
-                type:         "singleEntity",
-                singleEntity: { entityType: "DEVICE", id: deviceId }
-            }
-        };
+            // 5. Build entity alias for the device
+            const aliasId = `device-alias-${deviceId.substring(0, 8)}`;
+            config.entityAliases[aliasId] = {
+                id:     aliasId,
+                alias:  "Device",
+                filter: {
+                    type:         "singleEntity",
+                    singleEntity: { entityType: "DEVICE", id: deviceId }
+                }
+            };
 
-        // 6. Build widget entry using the real ThingsBoard defaultConfig as base
-        const widgetId = `widget-${Date.now()}`;
-        const title    = widgetTitle ?? telemetryKeys.join(", ");
+            // 6. Build widget entry using the real ThingsBoard defaultConfig as base
+            const widgetId = `widget-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+            const title    = widgetTitle ?? telemetryKeys.join(", ");
 
-        config.widgets[widgetId] = {
-            id: crypto.randomUUID(),
-            isSystemType: true,
-            bundleAlias,
-            typeAlias,
-            typeFullFqn: `system.${bundleAlias}.${typeAlias}`,
-            type,
-            sizeX: dims.sizeX,
-            sizeY: dims.sizeY,
-            row,
-            col,
-            config: {
-                ...defaultConfig,
-                title,
-                showTitle: true,
-                datasources: [
-                    {
-                        type:          "entity",
-                        entityAliasId: aliasId,
-                        dataKeys:      telemetryKeys.map((key, i) => ({
-                            name:            key,
-                            type:            type === "alarm" ? "alarm" : "timeseries",
-                            label:           key,
-                            color:           ["#2196f3", "#4caf50", "#ff9800", "#e91e63"][i % 4],
-                            settings:        {},
-                            aggregationType: "NONE"
-                        }))
-                    }
-                ]
-            }
-        };
+            config.widgets[widgetId] = {
+                id: crypto.randomUUID(),
+                isSystemType: true,
+                bundleAlias,
+                typeAlias,
+                typeFullFqn: `system.${bundleAlias}.${typeAlias}`,
+                type,
+                sizeX: dims.sizeX,
+                sizeY: dims.sizeY,
+                row,
+                col,
+                config: {
+                    ...defaultConfig,
+                    title,
+                    showTitle: true,
+                    datasources: [
+                        {
+                            type:          "entity",
+                            entityAliasId: aliasId,
+                            dataKeys:      telemetryKeys.map((key, i) => ({
+                                name:            key,
+                                type:            type === "alarm" ? "alarm" : "timeseries",
+                                label:           key,
+                                color:           ["#2196f3", "#4caf50", "#ff9800", "#e91e63"][i % 4],
+                                settings:        {},
+                                aggregationType: "NONE"
+                            }))
+                        }
+                    ]
+                }
+            };
 
-        // 7. Update layout — dynamically packed row and col, matching dimensions
-        mainLayout.widgets[widgetId] = {
-            sizeX: dims.sizeX,
-            sizeY: dims.sizeY,
-            row,
-            col
-        };
+            // 7. Update layout — dynamically packed row and col, matching dimensions
+            mainLayout.widgets[widgetId] = {
+                sizeX: dims.sizeX,
+                sizeY: dims.sizeY,
+                row,
+                col
+            };
 
-        // 8. Reassemble and save
-        defState.layouts = { ...defState.layouts, main: mainLayout };
-        config.states    = { ...states, default: defState };
-        dashboard.configuration = config;
+            // 8. Reassemble and save
+            defState.layouts = { ...defState.layouts, main: mainLayout };
+            config.states    = { ...states, default: defState };
+            dashboard.configuration = config;
 
-        const saveRes = await axios.post(
-            `${TB_URL}/api/dashboard`,
-            dashboard,
-            { headers: headers() }
-        );
+            const saveRes = await axios.post(
+                `${TB_URL}/api/dashboard`,
+                dashboard,
+                { headers: headers() }
+            );
 
-        return {
-            dashboardId: saveRes.data.id?.id ?? dashboardId,
-            widgetId,
-            widgetKind:  kind,
-            telemetryKeys,
-            title
-        };
+            return {
+                dashboardId: saveRes.data.id?.id ?? resolvedDashboardId,
+                widgetId,
+                widgetKind:  kind,
+                telemetryKeys,
+                title
+            };
+        });
     }
 
     // ── Widget modification/deletion ─────────────────────────────────────────
 
     async deleteWidget(dashboardIdOrName: string | undefined, widgetIdOrTitle: string) {
         const dashboardId = await this.resolveDashboardId(dashboardIdOrName);
-        const widgetId = await this.resolveWidgetId(dashboardId, widgetIdOrTitle);
+        return this.withDashboardLock(dashboardId, async () => {
+            const widgetId = await this.resolveWidgetId(dashboardId, widgetIdOrTitle);
 
-        const dashboard = await this.getDashboard(dashboardId);
-        const config = dashboard.configuration ?? {};
+            const dashboard = await this.getDashboard(dashboardId);
+            const config = dashboard.configuration ?? {};
 
-        if (config.widgets?.[widgetId]) {
-            delete config.widgets[widgetId];
-        }
+            if (config.widgets?.[widgetId]) {
+                delete config.widgets[widgetId];
+            }
 
-        const states = config.states ?? {};
-        const defState = states.default ?? {};
-        if (defState.layouts?.main?.widgets?.[widgetId]) {
-            delete defState.layouts.main.widgets[widgetId];
-        }
+            const states = config.states ?? {};
+            const defState = states.default ?? {};
+            if (defState.layouts?.main?.widgets?.[widgetId]) {
+                delete defState.layouts.main.widgets[widgetId];
+            }
 
-        dashboard.configuration = config;
+            dashboard.configuration = config;
 
-        await axios.post(
-            `${TB_URL}/api/dashboard`,
-            dashboard,
-            { headers: headers() }
-        );
+            await axios.post(
+                `${TB_URL}/api/dashboard`,
+                dashboard,
+                { headers: headers() }
+            );
+        });
     }
 
     async updateWidgetLayout(
@@ -460,49 +517,51 @@ if (telemetryKeys.length === 0) {
         layout: { sizeX?: number; sizeY?: number; row?: number; col?: number }
     ) {
         const dashboardId = await this.resolveDashboardId(dashboardIdOrName);
-        const widgetId = await this.resolveWidgetId(dashboardId, widgetIdOrTitle);
+        return this.withDashboardLock(dashboardId, async () => {
+            const widgetId = await this.resolveWidgetId(dashboardId, widgetIdOrTitle);
 
-        const dashboard = await this.getDashboard(dashboardId);
-        const config = dashboard.configuration ?? {};
+            const dashboard = await this.getDashboard(dashboardId);
+            const config = dashboard.configuration ?? {};
 
-        const widget = config.widgets?.[widgetId];
-        if (!widget) {
-            throw new Error(`Widget ${widgetId} not found in dashboard.`);
-        }
+            const widget = config.widgets?.[widgetId];
+            if (!widget) {
+                throw new Error(`Widget ${widgetId} not found in dashboard.`);
+            }
 
-        const states = config.states ?? {};
-        const defState = states.default ?? {};
-        const mainLayout = defState.layouts?.main ?? {};
-        if (!mainLayout.widgets) mainLayout.widgets = {};
+            const states = config.states ?? {};
+            const defState = states.default ?? {};
+            const mainLayout = defState.layouts?.main ?? {};
+            if (!mainLayout.widgets) mainLayout.widgets = {};
 
-        const widgetLayout = mainLayout.widgets[widgetId] ?? {};
+            const widgetLayout = mainLayout.widgets[widgetId] ?? {};
 
-        if (layout.sizeX !== undefined) {
-            widgetLayout.sizeX = layout.sizeX;
-            widget.sizeX = layout.sizeX;
-        }
-        if (layout.sizeY !== undefined) {
-            widgetLayout.sizeY = layout.sizeY;
-            widget.sizeY = layout.sizeY;
-        }
-        if (layout.row !== undefined) {
-            widgetLayout.row = layout.row;
-            widget.row = layout.row;
-        }
-        if (layout.col !== undefined) {
-            widgetLayout.col = layout.col;
-            widget.col = layout.col;
-        }
+            if (layout.sizeX !== undefined) {
+                widgetLayout.sizeX = layout.sizeX;
+                widget.sizeX = layout.sizeX;
+            }
+            if (layout.sizeY !== undefined) {
+                widgetLayout.sizeY = layout.sizeY;
+                widget.sizeY = layout.sizeY;
+            }
+            if (layout.row !== undefined) {
+                widgetLayout.row = layout.row;
+                widget.row = layout.row;
+            }
+            if (layout.col !== undefined) {
+                widgetLayout.col = layout.col;
+                widget.col = layout.col;
+            }
 
-        mainLayout.widgets[widgetId] = widgetLayout;
-        defState.layouts = { ...defState.layouts, main: mainLayout };
-        config.states = { ...states, default: defState };
-        dashboard.configuration = config;
+            mainLayout.widgets[widgetId] = widgetLayout;
+            defState.layouts = { ...defState.layouts, main: mainLayout };
+            config.states = { ...states, default: defState };
+            dashboard.configuration = config;
 
-        await axios.post(
-            `${TB_URL}/api/dashboard`,
-            dashboard,
-            { headers: headers() }
-        );
+            await axios.post(
+                `${TB_URL}/api/dashboard`,
+                dashboard,
+                { headers: headers() }
+            );
+        });
     }
 }

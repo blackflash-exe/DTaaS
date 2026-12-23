@@ -2,8 +2,7 @@
 
 import { GeminiService } from "./gemini.service.js";
 import { SYSTEM_PROMPT } from "./planner.prompt.js";
-import { TwinSpecification } from "./planner.schema.js";
-import { TwinSpecificationSchema } from "./planner.schema.js";
+import { TwinSpecification, TwinSpecificationSchema } from "./planner.schema.js";
 
 export class PlannerService {
 
@@ -19,19 +18,23 @@ User Request:
 ${userPrompt}
 `;
 
-        console.log("========== GEMINI PLANNER ==========");
-        console.log(prompt);
+        console.error("========== GEMINI PLANNER ==========");
+        console.error(prompt);
 
         const response = await this.gemini.generate(prompt);
-        const cleaned = response
-            .replace(/```json/g, "")
+        let cleaned = response
+            .replace(/```json/gi, "")
             .replace(/```/g, "")
             .trim();
+
+        const firstBrace = cleaned.indexOf("{");
+        const lastBrace = cleaned.lastIndexOf("}");
+        if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+            cleaned = cleaned.substring(firstBrace, lastBrace + 1);
+        }
 
         return TwinSpecificationSchema.parse(
             JSON.parse(cleaned)
         );
-
     }
-
 }

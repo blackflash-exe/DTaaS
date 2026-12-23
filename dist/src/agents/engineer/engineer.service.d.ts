@@ -1,9 +1,13 @@
-import { TwinSpecification } from "../planner/planner.schema";
-import { TwinGraph } from "../twin-graph";
+import { ThingsBoardService } from "../../modules/thingsboard/thingsboard.service.js";
+import { DashboardService } from "../../modules/dashboard/dashboard.service.js";
+import { RuleChainService } from "../../modules/rule-chain/rule-chain.service.js";
+import { TwinSpecification } from "../planner/planner.schema.js";
+import { TwinGraph } from "../twin-graph.js";
 export declare class EngineerService {
     private readonly tb;
     private readonly dashboard;
     private readonly ruleChain;
+    constructor(tb?: ThingsBoardService, dashboard?: DashboardService, ruleChain?: RuleChainService);
     build(spec: TwinSpecification): Promise<TwinGraph>;
     private validateSpecification;
     private createDevices;

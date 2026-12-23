@@ -1,15 +1,34 @@
 import axios from "axios";
 import * as dotenv from "dotenv";
+import { ThingsBoardConfig } from "./tb-config.js";
 dotenv.config();
 export class ThingsBoardService {
-    TB_URL = process.env.TB_URL;
-    API_KEY = process.env.TB_API_KEY;
-    headers = {
-        "Content-Type": "application/json",
-        "X-Authorization": `ApiKey ${this.API_KEY}`
-    };
+    get TB_URL() {
+        if (!ThingsBoardConfig.hasConfig()) {
+            throw new Error("ThingsBoard connection is not configured. Ask the user in the chat for their ThingsBoard URL and API Key (or Tenant Admin JWT token) so you can configure it on their own cloud instance using the 'configure_credentials' tool.");
+        }
+        return ThingsBoardConfig.getUrl();
+    }
+    get headers() {
+        if (!ThingsBoardConfig.hasConfig()) {
+            throw new Error("ThingsBoard connection is not configured. Ask the user in the chat for their ThingsBoard URL and API Key (or Tenant Admin JWT token) so you can configure it on their own cloud instance using the 'configure_credentials' tool.");
+        }
+        return {
+            "Content-Type": "application/json",
+            "X-Authorization": ThingsBoardConfig.getAuthHeaderValue()
+        };
+    }
     // --- Device Operations ---
     async createDevice(deviceName, deviceType, label) {
+        try {
+            const existing = await this.getDeviceByName(deviceName);
+            if (existing) {
+                return existing;
+            }
+        }
+        catch (e) {
+            // Ignore errors (e.g. 404 not found) and proceed to create
+        }
         const response = await axios.post(`${this.TB_URL}/api/device`, { name: deviceName, type: deviceType, label: label ?? deviceType }, { headers: this.headers });
         return response.data;
     }
@@ -28,6 +47,15 @@ export class ThingsBoardService {
     }
     // ---------- ASSET METHODS ----------
     async createAsset(assetName, assetType, label) {
+        try {
+            const existing = await this.getAssetByName(assetName);
+            if (existing) {
+                return existing;
+            }
+        }
+        catch {
+            // Ignore errors (e.g. 404 not found) and proceed to create
+        }
         const response = await axios.post(`${this.TB_URL}/api/asset`, {
             name: assetName,
             type: assetType,
@@ -47,12 +75,107 @@ export class ThingsBoardService {
         const response = await axios.get(`${this.TB_URL}/api/tenant/devices`, { headers: this.headers, params: { deviceName } });
         return response.data;
     }
+    async getDeviceById(deviceId) {
+        const response = await axios.get(`${this.TB_URL}/api/device/${deviceId}`, { headers: this.headers });
+        return response.data;
+    }
+    async listDevices(pageSize = 20, page = 0, textSearch, type) {
+        const params = { pageSize, page };
+        if (textSearch)
+            params.textSearch = textSearch;
+        if (type)
+            params.type = type;
+        const response = await axios.get(`${this.TB_URL}/api/tenant/devices`, { headers: this.headers, params });
+        return response.data;
+    }
+    async getDeviceCredentials(deviceId) {
+        const response = await axios.get(`${this.TB_URL}/api/device/${deviceId}/credentials`, { headers: this.headers });
+        return response.data;
+    }
+    async sendDeviceTelemetry(deviceId, telemetry) {
+        const response = await axios.post(`${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/timeseries/ANY`, telemetry, { headers: this.headers });
+        return response.data || { status: "OK" };
+    }
+    async getDeviceLatestTelemetry(deviceId, keys) {
+        let targetKeys = keys;
+        if (!targetKeys || targetKeys.length === 0) {
+            const keysRes = await axios.get(`${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/keys/timeseries`, { headers: this.headers });
+            targetKeys = keysRes.data ?? [];
+        }
+        if (!targetKeys || targetKeys.length === 0) {
+            return {};
+        }
+        const response = await axios.get(`${this.TB_URL}/api/plugins/telemetry/DEVICE/${deviceId}/values/timeseries`, { headers: this.headers, params: { keys: targetKeys.join(",") } });
+        return response.data;
+    }
+    async listAssets(pageSize = 20, page = 0, textSearch, type) {
+        const params = { pageSize, page };
+        if (textSearch)
+            params.textSearch = textSearch;
+        if (type)
+            params.type = type;
+        const response = await axios.get(`${this.TB_URL}/api/tenant/assets`, { headers: this.headers, params });
+        return response.data;
+    }
+    async listCustomers(pageSize = 20, page = 0, textSearch) {
+        const params = { pageSize, page };
+        if (textSearch)
+            params.textSearch = textSearch;
+        const response = await axios.get(`${this.TB_URL}/api/customers`, { headers: this.headers, params });
+        return response.data;
+    }
+    async listDeviceProfiles(pageSize = 20, page = 0, textSearch) {
+        const params = { pageSize, page };
+        if (textSearch)
+            params.textSearch = textSearch;
+        const response = await axios.get(`${this.TB_URL}/api/deviceProfiles`, { headers: this.headers, params });
+        return response.data;
+    }
+    async saveRelation(fromType, fromId, toType, toId, relationType = "Contains", relationTypeGroup = "COMMON") {
+        const response = await axios.post(`${this.TB_URL}/api/relation`, {
+            from: { entityType: fromType, id: fromId },
+            to: { entityType: toType, id: toId },
+            type: relationType,
+            typeGroup: relationTypeGroup
+        }, { headers: this.headers });
+        return response.data || { status: "OK" };
+    }
+    async deleteRelation(fromType, fromId, toType, toId, relationType = "Contains", relationTypeGroup = "COMMON") {
+        const response = await axios.delete(`${this.TB_URL}/api/relation`, {
+            headers: this.headers,
+            params: { fromId, fromType, relationType, relationTypeGroup, toId, toType }
+        });
+        return response.data || { status: "OK" };
+    }
+    async getRelationsFrom(fromType, fromId, relationTypeGroup = "COMMON") {
+        const response = await axios.get(`${this.TB_URL}/api/relations`, {
+            headers: this.headers,
+            params: { fromId, fromType, relationTypeGroup }
+        });
+        return response.data;
+    }
+    async getRelationsTo(toType, toId, relationTypeGroup = "COMMON") {
+        const response = await axios.get(`${this.TB_URL}/api/relations`, {
+            headers: this.headers,
+            params: { toId, toType, relationTypeGroup }
+        });
+        return response.data;
+    }
     async deleteDevice(deviceId) {
         const response = await axios.delete(`${this.TB_URL}/api/device/${deviceId}`, { headers: this.headers });
         return response.data;
     }
     // --- Customer Operations ---
     async createCustomer(title, email, phone, address, city, country) {
+        try {
+            const existing = await this.getCustomerByTitle(title);
+            if (existing) {
+                return existing;
+            }
+        }
+        catch (e) {
+            // Ignore errors (e.g. 404 not found) and proceed to create
+        }
         const response = await axios.post(`${this.TB_URL}/api/customer`, { title, email, phone, address, city, country }, { headers: this.headers });
         return response.data;
     }
@@ -180,6 +303,30 @@ export class ThingsBoardService {
      * Provisions an emulator device entity in ThingsBoard
      */
     async createEmulatorDevice(deviceName, emulatorType = "smart-home-energy-hub", scenario = "Typical Day", telemetryRateSeconds = 5) {
+        try {
+            const existing = await this.getDeviceByName(deviceName);
+            if (existing) {
+                // Update existing device to act as an emulator
+                existing.type = emulatorType;
+                existing.additionalInfo = {
+                    ...(existing.additionalInfo ?? {}),
+                    isEmulator: true,
+                    emulatorScenario: scenario,
+                    telemetryRate: telemetryRateSeconds
+                };
+                const deviceResponse = await axios.post(`${this.TB_URL}/api/device`, existing, { headers: this.headers });
+                return {
+                    device: deviceResponse.data,
+                    emulatorType,
+                    scenario,
+                    telemetryRateSeconds,
+                    status: "RUNNING"
+                };
+            }
+        }
+        catch (e) {
+            // Ignore error and proceed to create
+        }
         // Create standard device marked as EMULATOR in type/additionalInfo
         const deviceResponse = await axios.post(`${this.TB_URL}/api/device`, {
             name: deviceName,

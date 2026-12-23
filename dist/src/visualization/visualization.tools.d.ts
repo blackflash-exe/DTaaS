@@ -20,9 +20,29 @@ export declare class VisualizationTools {
         message: any;
         mapping?: undefined;
     }>;
+    listVisualMappings(input: {}, ctx: ExecutionContext): Promise<{
+        success: boolean;
+        mappingCount: number;
+        mappings: {
+            deviceType: string;
+            partCount: number;
+            mappedMetrics: string[];
+        }[];
+        availableSchemas: {
+            deviceType: string;
+            metrics: string[];
+        }[];
+        message?: undefined;
+    } | {
+        success: boolean;
+        message: any;
+        mappingCount?: undefined;
+        mappings?: undefined;
+        availableSchemas?: undefined;
+    }>;
     getDevice3DView(input: {
         deviceId: string;
-        deviceType: string;
+        deviceType?: string;
     }, ctx: ExecutionContext): Promise<{
         content: ({
             type: "resource";

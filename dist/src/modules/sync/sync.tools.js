@@ -14,9 +14,13 @@ let SyncTools = class SyncTools {
     registryService = syncRegistryService;
     syncService = backgroundSyncService;
     async registerDevice(input, ctx) {
-        ctx.logger.info(`Registering device: ${input.deviceId} with interval ${input.syncIntervalSeconds ?? 30}s`);
+        const interval = input.syncIntervalSeconds ?? 30;
+        if (interval < 5) {
+            return { success: false, error: "syncIntervalSeconds must be at least 5 seconds." };
+        }
+        ctx.logger.info(`Registering device: ${input.deviceId} with interval ${interval}s`);
         try {
-            const entry = await this.registryService.registerDevice(input.deviceId, input.syncIntervalSeconds ?? 30);
+            const entry = await this.registryService.registerDevice(input.deviceId, interval);
             return {
                 success: true,
                 message: `Device '${input.deviceId}' registered successfully.`,
@@ -30,6 +34,21 @@ let SyncTools = class SyncTools {
         }
         catch (error) {
             ctx.logger.error(`Failed to register device: ${error.message}`);
+            return { success: false, error: error.message };
+        }
+    }
+    async listSyncedDevices(input, ctx) {
+        ctx.logger.info("Listing all registered sync devices");
+        try {
+            const devices = await this.registryService.getRegisteredDevices();
+            return {
+                success: true,
+                count: devices.length,
+                devices,
+            };
+        }
+        catch (error) {
+            ctx.logger.error(`Failed to list synced devices: ${error.message}`);
             return { success: false, error: error.message };
         }
     }
@@ -152,13 +171,23 @@ __decorate([
         description: "Register a device for automatic background telemetry synchronization from ThingsBoard to Neon.",
         inputSchema: z.object({
             deviceId: z.string().describe("The ThingsBoard device ID"),
-            syncIntervalSeconds: z.number().optional().describe("Sync interval in seconds (default: 30)"),
+            syncIntervalSeconds: z.number().optional().describe("Sync interval in seconds (default: 30, minimum: 5)"),
         }),
     }),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], SyncTools.prototype, "registerDevice", null);
+__decorate([
+    Tool({
+        name: "list_synced_devices",
+        description: "List all devices registered for background telemetry synchronization and their current status.",
+        inputSchema: z.object({}),
+    }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], SyncTools.prototype, "listSyncedDevices", null);
 __decorate([
     Tool({
         name: "unregister_device_for_sync",

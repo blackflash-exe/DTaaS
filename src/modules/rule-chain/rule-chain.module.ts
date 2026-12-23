@@ -1,6 +1,7 @@
 import { Module } from "@nitrostack/core";
 import { RuleChainTools } from "./rule-chain.tools.js";
 import { RuleChainService } from "./rule-chain.service.js";
+import { RuleChainAgentService } from "./rule-chain-agent.service.js";
 
 @Module({
     name: "rule-chain",
@@ -12,7 +13,8 @@ import { RuleChainService } from "./rule-chain.service.js";
     ],
 
     providers: [
-        RuleChainService
+        RuleChainService,
+        RuleChainAgentService
     ]
 })
 export class RuleChainModule { }

@@ -9,7 +9,22 @@ export const DashboardSchema = z.object({
     name: z.string()
 });
 export const RuleChainSchema = z.object({
-    name: z.string()
+    name: z.string(),
+    debugMode: z.boolean().optional(),
+    setAsRoot: z.boolean().optional(),
+    firstNode: z.string().optional(),
+    nodes: z.array(z.object({
+        name: z.string(),
+        component: z.string(),
+        componentType: z.string().optional(),
+        configuration: z.record(z.any()).optional(),
+        debugMode: z.boolean().optional()
+    })).optional(),
+    connections: z.array(z.object({
+        fromNode: z.string(),
+        toNode: z.string(),
+        relation: z.string().optional()
+    })).optional()
 });
 export const UserSchema = z.object({
     email: z.string().email(),

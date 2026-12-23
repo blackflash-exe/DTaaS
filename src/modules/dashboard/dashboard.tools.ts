@@ -73,11 +73,13 @@ The server automatically:
         inputSchema: z.object({
             dashboard:   z.string().optional().describe("UUID or name of the target dashboard. If not specified, the server auto-selects the most recently updated dashboard."),
             deviceId:    z.string().describe("UUID of the device to visualise"),
-            widgetTitle: z.string().optional().describe("Optional widget title (defaults to telemetry key names)")
+            widgetTitle: z.string().optional().describe("Optional widget title (defaults to telemetry key names)"),
+            telemetryKeys: z.array(z.string()).optional().describe("Optional specific telemetry keys to visualize in the widget"),
+            widgetType: z.enum(["timeseries_chart", "value_card", "gauge", "alarm_table"]).optional().describe("Optional widget type override (auto-selected if omitted)")
         })
     })
     async addWidgetToDashboard(
-        input: { dashboard?: string; deviceId: string; widgetTitle?: string },
+        input: { dashboard?: string; deviceId: string; widgetTitle?: string; telemetryKeys?: string[]; widgetType?: "timeseries_chart" | "value_card" | "gauge" | "alarm_table" },
         ctx: ExecutionContext
     ) {
         ctx.logger.info(`Adding widget to dashboard "${input.dashboard ?? "(most recent)"}" for device ${input.deviceId}`);
@@ -85,7 +87,9 @@ The server automatically:
             const result = await service.addSmartWidget(
                 input.dashboard,
                 input.deviceId,
-                input.widgetTitle
+                input.widgetTitle,
+                input.telemetryKeys,
+                input.widgetType
             );
             return {
                 success:       true,
@@ -135,6 +139,7 @@ The server automatically:
 
             return {
                 success: true,
+                dashboardId: result.id?.id,
                 title: result.title,
                 widgets: formattedWidgets,
                 entityAliases: result.configuration?.entityAliases ?? {}
@@ -227,7 +232,7 @@ The server automatically:
     ) {
         ctx.logger.info(`Deleting dashboard: "${input.dashboard ?? "(most recent)"}"`);
         try {
-            await service.deleteDashboard(input.dashboard!);
+            await service.deleteDashboard(input.dashboard);
             return {
                 success: true,
                 message: `Dashboard "${input.dashboard ?? "(most recent)"}" deleted successfully.`

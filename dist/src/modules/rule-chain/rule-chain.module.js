@@ -7,6 +7,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 import { Module } from "@nitrostack/core";
 import { RuleChainTools } from "./rule-chain.tools.js";
 import { RuleChainService } from "./rule-chain.service.js";
+import { RuleChainAgentService } from "./rule-chain-agent.service.js";
 let RuleChainModule = class RuleChainModule {
 };
 RuleChainModule = __decorate([
@@ -17,7 +18,8 @@ RuleChainModule = __decorate([
             RuleChainTools
         ],
         providers: [
-            RuleChainService
+            RuleChainService,
+            RuleChainAgentService
         ]
     })
 ], RuleChainModule);

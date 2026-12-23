@@ -29,6 +29,8 @@ export declare class DashboardTools {
         dashboard?: string;
         deviceId: string;
         widgetTitle?: string;
+        telemetryKeys?: string[];
+        widgetType?: "timeseries_chart" | "value_card" | "gauge" | "alarm_table";
     }, ctx: ExecutionContext): Promise<{
         success: boolean;
         message: string;
@@ -48,6 +50,7 @@ export declare class DashboardTools {
         dashboard?: string;
     }, ctx: ExecutionContext): Promise<{
         success: boolean;
+        dashboardId: any;
         title: any;
         widgets: {
             widgetId: string;
@@ -63,6 +66,7 @@ export declare class DashboardTools {
     } | {
         success: boolean;
         message: any;
+        dashboardId?: undefined;
         title?: undefined;
         widgets?: undefined;
         entityAliases?: undefined;

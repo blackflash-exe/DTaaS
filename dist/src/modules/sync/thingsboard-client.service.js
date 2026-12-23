@@ -10,20 +10,35 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 import axios from "axios";
 import { Injectable } from "@nitrostack/core";
 import * as dotenv from "dotenv";
+import { ThingsBoardConfig } from "../thingsboard/tb-config.js";
 dotenv.config();
 let ThingsBoardClientService = class ThingsBoardClientService {
-    TB_URL = process.env.TB_URL || "https://thingsboard.cloud";
-    API_KEY = process.env.TB_API_KEY;
+    get TB_URL() {
+        if (!ThingsBoardConfig.hasConfig()) {
+            throw new Error("ThingsBoard connection is not configured. Ask the user in the chat for their ThingsBoard URL and API Key (or Tenant Admin JWT token) so you can configure it on their own cloud instance using the 'configure_credentials' tool.");
+        }
+        return ThingsBoardConfig.getUrl();
+    }
+    get API_KEY() {
+        if (!ThingsBoardConfig.hasConfig()) {
+            throw new Error("ThingsBoard connection is not configured. Ask the user in the chat for their ThingsBoard URL and API Key (or Tenant Admin JWT token) so you can configure it on their own cloud instance using the 'configure_credentials' tool.");
+        }
+        return ThingsBoardConfig.getApiKey() || undefined;
+    }
     USERNAME = process.env.TB_USERNAME;
     PASSWORD = process.env.TB_PASSWORD;
     jwtToken = null;
     client;
     constructor() {
         this.client = axios.create({
-            baseURL: this.TB_URL,
             headers: {
                 "Content-Type": "application/json",
             },
+        });
+        // Intercept requests to dynamically set baseURL from config
+        this.client.interceptors.request.use((config) => {
+            config.baseURL = this.TB_URL;
+            return config;
         });
     }
     /**
@@ -33,7 +48,7 @@ let ThingsBoardClientService = class ThingsBoardClientService {
         // If ApiKey is provided and no username/password, use ApiKey auth
         if (this.API_KEY && !this.USERNAME) {
             return {
-                "X-Authorization": `ApiKey ${this.API_KEY}`,
+                "X-Authorization": ThingsBoardConfig.getAuthHeaderValue(),
             };
         }
         // Otherwise use JWT token
@@ -48,7 +63,7 @@ let ThingsBoardClientService = class ThingsBoardClientService {
         // Fallback to ApiKey if available, else empty
         if (this.API_KEY) {
             return {
-                "X-Authorization": `ApiKey ${this.API_KEY}`,
+                "X-Authorization": ThingsBoardConfig.getAuthHeaderValue(),
             };
         }
         return {};
